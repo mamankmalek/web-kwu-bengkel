@@ -13,7 +13,7 @@ import type {
   ReportPreset,
   WorkOrder,
 } from '../types/lbmm';
-import { isServiceCategory, normalizeProductCategory } from '../utils/business';
+import { isDirectSaleWoId, isServiceCategory, normalizeProductCategory } from '../utils/business';
 import {
   axisMoney,
   buildReportCSV,
@@ -655,7 +655,7 @@ export function LaporanView({
                       {trx.customer || '-'}
                     </td>
                     <td data-label="WO">
-                      {trx.woId ? (
+                      {trx.woId && !isDirectSaleWoId(trx.woId) ? (
                         <button
                           type="button"
                           onClick={() =>
@@ -673,6 +673,8 @@ export function LaporanView({
                         >
                           {trx.woId}
                         </button>
+                      ) : trx.woId ? (
+                        <StatusChip status="neutral" label="Etalase" />
                       ) : (
                         '-'
                       )}

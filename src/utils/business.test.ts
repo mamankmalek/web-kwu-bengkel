@@ -328,3 +328,59 @@ test('sortProductsByCategoryOrder and analytics sort Oli -> Busi -> Jasa Servis 
   );
 });
 
+test('direct-sale Etalase helpers exclude Jasa Servis, preserve category order, and classify non-WO IDs', async () => {
+  const { getDirectSaleProducts, isDirectSaleWoId, isDirectSaleWorkOrder } = await import('./business');
+
+  assert.equal(isDirectSaleWoId(''), true);
+  assert.equal(isDirectSaleWoId('-'), true);
+  assert.equal(isDirectSaleWoId('NON-WO'), true);
+  assert.equal(isDirectSaleWoId('ETALASE'), true);
+  assert.equal(isDirectSaleWoId('ETALASE-ABC123'), true);
+  assert.equal(isDirectSaleWoId('ETL-001'), true);
+  assert.equal(isDirectSaleWoId('WO-001'), false);
+
+  // Strict extractWoNumber does not misclassify Etalase IDs as manual WO numbers
+  assert.equal(extractWoNumber('ETALASE-01'), null);
+  assert.equal(extractWoNumber('ETL-005'), null);
+
+  assert.equal(
+    isDirectSaleWorkOrder({
+      idWO: 'WO-050',
+      tgl: '2026-12-07',
+      nama: 'Budi',
+      nopol: 'ETALASE',
+      motor: 'Pembelian Etalase (Matic/Bebek)',
+      keluhan: 'Pembelian etalase (tanpa WO)',
+      penerima: 'Kira',
+    }),
+    true
+  );
+  assert.equal(
+    isDirectSaleWorkOrder({
+      idWO: 'WO-001',
+      tgl: '2026-12-07',
+      nama: 'Siti',
+      nopol: 'L 1234 AB',
+      motor: 'Beat (Matic/Bebek)',
+      keluhan: 'Servis rutin',
+      penerima: 'Dila',
+    }),
+    false
+  );
+
+  const mixed: ProductRow[] = [
+    ['PRD150', 'Carb Cleaner', 20000, 32000, 5, 'Consumable Servis'],
+    ['PRD100', 'Servis Ringan (Matic/Bebek)', 0, 45000, 0, 'Jasa Servis'],
+    ['PRD051', 'Kampas Rem', 35000, 50000, 8, 'Sparepart'],
+    ['PRD025', 'Busi NGK', 18000, 28000, 12, 'Busi'],
+    ['PRD001', 'Oli MPX2', 42000, 55000, 10, 'Oli'],
+  ];
+
+  const etalaseCatalog = getDirectSaleProducts(mixed);
+  assert.deepEqual(
+    etalaseCatalog.map((r) => r[0]),
+    ['PRD001', 'PRD025', 'PRD051', 'PRD150']
+  );
+});
+
+

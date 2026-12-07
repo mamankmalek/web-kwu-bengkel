@@ -17,7 +17,7 @@ import type {
   WorkOrderDetailResponse,
   WoFilterStatus,
 } from '../types/lbmm';
-import { filterWorkOrders } from '../utils/business';
+import { filterWorkOrders, isDirectSaleWorkOrder } from '../utils/business';
 import { addDays, formatCount, labelTgl, rp, safeExternalHttpsUrl, validDay } from '../utils/format';
 import { StatusChip } from './LiquidPrimitives';
 
@@ -62,18 +62,23 @@ export function WoListView({
   const [filter, setFilter] = useState<WoFilterStatus>('all');
   const [query, setQuery] = useState('');
 
+  const workshopRows = useMemo(
+    () => rows.filter((r) => !isDirectSaleWorkOrder(r)),
+    [rows]
+  );
+
   const counts = useMemo(() => {
-    const done = rows.filter((r) => r.status === 'Selesai').length;
+    const done = workshopRows.filter((r) => r.status === 'Selesai').length;
     return {
-      all: rows.length,
-      pending: rows.length - done,
+      all: workshopRows.length,
+      pending: workshopRows.length - done,
       done,
     };
-  }, [rows]);
+  }, [workshopRows]);
 
   const filteredRows = useMemo(
-    () => filterWorkOrders(rows, filter, query),
-    [rows, filter, query]
+    () => filterWorkOrders(workshopRows, filter, query),
+    [workshopRows, filter, query]
   );
 
   // Detail View
@@ -128,6 +133,7 @@ export function WoListView({
                       idTrans: trx.idTrans || wo.idWO,
                       proofUrl: trx.proofUrl || '',
                       tanggal: trx.waktu || wo.tgl,
+                      isDirectSale: isDirectSaleWorkOrder(wo),
                     })
                   }
                   className="ios-btn ios-btn-primary"

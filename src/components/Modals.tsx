@@ -32,6 +32,7 @@ import {
   getNextProductId,
   getProductIdRange,
   getServiceBaseName,
+  isDirectSaleWoId,
   isServiceCategory,
   normalizeProductCategory,
 } from '../utils/business';
@@ -1069,6 +1070,7 @@ export function PaymentConfirmModal({
   open,
   customer,
   woId,
+  isDirectSale = false,
   total,
   method,
   hasProof,
@@ -1079,6 +1081,7 @@ export function PaymentConfirmModal({
   open: boolean;
   customer: string;
   woId: string;
+  isDirectSale?: boolean;
   total: number;
   method: string;
   hasProof: boolean;
@@ -1086,17 +1089,21 @@ export function PaymentConfirmModal({
   onClose: () => void;
   onConfirm: () => void;
 }) {
+  const direct = isDirectSale || isDirectSaleWoId(woId);
+
   return (
     <IosModal open={open} onClose={onClose} title="Konfirmasi pembayaran" maxWidthClass="max-w-[440px]">
       <div className="space-y-4">
         <div className="p-4 rounded-2xl bg-[var(--surface-recessed)]/80 space-y-2 text-sm">
           <div className="flex justify-between">
-            <span className="text-[var(--muted)]">Pelanggan</span>
-            <strong>{customer}</strong>
+            <span className="text-[var(--muted)]">{direct ? 'Pembeli' : 'Pelanggan'}</span>
+            <strong>{customer || (direct ? 'Pelanggan Etalase' : '-')}</strong>
           </div>
           <div className="flex justify-between">
-            <span className="text-[var(--muted)]">WO</span>
-            <span className="font-mono-code font-bold">{woId}</span>
+            <span className="text-[var(--muted)]">{direct ? 'Jenis' : 'WO'}</span>
+            <span className={direct ? 'font-semibold' : 'font-mono-code font-bold'}>
+              {direct ? 'Pembelian Etalase (Tanpa WO)' : woId}
+            </span>
           </div>
           <div className="flex justify-between">
             <span className="text-[var(--muted)]">Metode</span>
@@ -1155,6 +1162,8 @@ export function ReceiptModal({
   const [prepared, setPrepared] = useState<PreparedReceipt | null>(null);
   const [preparing, setPreparing] = useState(false);
 
+  const directSale = Boolean(data?.isDirectSale || isDirectSaleWoId(data?.wo?.idWO));
+
   useEffect(() => {
     if (!open || !data) {
       setPrepared(null);
@@ -1174,6 +1183,7 @@ export function ReceiptModal({
       items: data.items,
       total: data.total,
       method: data.metode,
+      isDirectSale: directSale,
     })
       .then((res) => {
         if (!cancelled) setPrepared(res);
@@ -1211,7 +1221,9 @@ export function ReceiptModal({
 
   const waDigits = normalizeWhatsAppPhone(data.waPhone || defaultWaPhone || '');
   const waText = encodeURIComponent(
-    `*${profile.nama || 'LBMM FT-IRS ITS'}*\nNota: ${data.idTrans}\nWO: ${data.wo.idWO}\nPelanggan: ${data.wo.nama} (${data.wo.nopol})\nTotal: ${rp(data.total)} (${data.metode})\nTerima kasih.`
+    directSale
+      ? `*${profile.nama || 'LBMM FT-IRS ITS'}*\nNota: ${data.idTrans}\nJenis: Pembelian Etalase\nPembeli: ${data.wo.nama || 'Pelanggan Etalase'}\nTotal: ${rp(data.total)} (${data.metode})\nTerima kasih.`
+      : `*${profile.nama || 'LBMM FT-IRS ITS'}*\nNota: ${data.idTrans}\nWO: ${data.wo.idWO}\nPelanggan: ${data.wo.nama} (${data.wo.nopol})\nTotal: ${rp(data.total)} (${data.metode})\nTerima kasih.`
   );
   const waHref = waDigits
     ? `https://wa.me/${waDigits}?text=${waText}`
@@ -1251,22 +1263,37 @@ export function ReceiptModal({
               <span>Transaksi</span>
               <span className="font-bold text-right">{data.idTrans}</span>
             </div>
-            <div className="flex justify-between gap-2">
-              <span>WO</span>
-              <span className="text-right">{data.wo.idWO}</span>
-            </div>
-            <div className="flex justify-between gap-2">
-              <span>Nama</span>
-              <span className="text-right">{data.wo.nama}</span>
-            </div>
-            <div className="flex justify-between gap-2">
-              <span>No. Polisi</span>
-              <span className="text-right">{data.wo.nopol}</span>
-            </div>
-            <div className="flex justify-between gap-2">
-              <span>Motor</span>
-              <span className="text-right">{data.wo.motor}</span>
-            </div>
+            {directSale ? (
+              <>
+                <div className="flex justify-between gap-2">
+                  <span>Jenis</span>
+                  <span className="text-right">Pembelian Etalase</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span>Pembeli</span>
+                  <span className="text-right">{data.wo.nama || 'Pelanggan Etalase'}</span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex justify-between gap-2">
+                  <span>WO</span>
+                  <span className="text-right">{data.wo.idWO}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span>Nama</span>
+                  <span className="text-right">{data.wo.nama}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span>No. Polisi</span>
+                  <span className="text-right">{data.wo.nopol}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span>Motor</span>
+                  <span className="text-right">{data.wo.motor}</span>
+                </div>
+              </>
+            )}
             <div className="flex justify-between gap-2">
               <span>Metode</span>
               <span className="font-bold text-right">{data.metode}</span>

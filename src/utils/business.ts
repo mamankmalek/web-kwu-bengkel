@@ -35,6 +35,9 @@ export const PRODUCT_ID_RANGES: Record<ProductCategory, { min: number; max: numb
   'Consumable Servis': { min: 150, max: 199 },
 };
 
+export const WORKSHOP_PENERIMA_LIST = ['Dila', 'Kira', 'Mamad', 'Febri', 'Akmal'] as const;
+export const ETALASE_DEFAULT_PENERIMA = 'Kira';
+
 export function normalizeProductCategory(raw: unknown): string {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return 'Lainnya';
@@ -53,6 +56,39 @@ export function normalizeProductCategory(raw: unknown): string {
 
 export function isServiceCategory(raw: unknown): boolean {
   return normalizeProductCategory(raw) === 'Jasa Servis';
+}
+
+export function isDirectSaleWoId(idWO: unknown): boolean {
+  const clean = String(idWO ?? '').trim().toUpperCase();
+  return (
+    !clean ||
+    clean === '-' ||
+    clean === 'NON-WO' ||
+    clean === 'ETALASE' ||
+    clean.startsWith('ETL-') ||
+    clean.startsWith('ETALASE-')
+  );
+}
+
+export function isDirectSaleWorkOrder(
+  wo: Partial<WorkOrder> | null | undefined
+): boolean {
+  if (!wo) return false;
+  if (isDirectSaleWoId(wo.idWO)) return true;
+  const nopol = String(wo.nopol ?? '').trim().toUpperCase();
+  const motor = String(wo.motor ?? '').trim().toLowerCase();
+  const keluhan = String(wo.keluhan ?? '').trim().toLowerCase();
+  const penerima = String(wo.penerima ?? '').trim().toLowerCase();
+  return (
+    nopol === 'ETALASE' ||
+    motor.startsWith('pembelian etalase') ||
+    keluhan.startsWith('pembelian etalase') ||
+    penerima === 'etalase'
+  );
+}
+
+export function getDirectSaleProducts(products: ProductRow[]): ProductRow[] {
+  return sortProductsByCategoryOrder(products.filter((p) => !isServiceCategory(p[5])));
 }
 
 export function getCategorySortIndex(raw: unknown): number {
@@ -532,7 +568,7 @@ export function formatManualWoId(num: number): string {
 export function extractWoNumber(idWO: string): number | null {
   const match = String(idWO || '')
     .trim()
-    .match(/(?:^|\D)(\d+)$/);
+    .match(/^(?:WO[-\s]*)?0*(\d+)$/i);
   if (!match) return null;
   const num = Number.parseInt(match[1], 10);
   if (!Number.isInteger(num) || num < MANUAL_WO_MIN || num > MANUAL_WO_MAX) {

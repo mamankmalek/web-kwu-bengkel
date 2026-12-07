@@ -8,9 +8,10 @@ import {
   AlertTriangle,
   Receipt,
   ClipboardList,
+  Store,
 } from 'lucide-react';
 import type { ProductRow, ReportData, WorkOrder } from '../types/lbmm';
-import { computeInventoryAnalytics } from '../utils/business';
+import { computeInventoryAnalytics, isDirectSaleWoId, isDirectSaleWorkOrder } from '../utils/business';
 import { dateLabel, formatCount, rp } from '../utils/format';
 import { StatusChip } from './LiquidPrimitives';
 
@@ -31,11 +32,20 @@ export function HomeView({
 }) {
   const analytics = useMemo(() => computeInventoryAnalytics(products), [products]);
 
+  const workshopWOsToday = useMemo(
+    () => todayWOList.filter((w) => !isDirectSaleWorkOrder(w)),
+    [todayWOList]
+  );
+  const directSaleWoIds = useMemo(
+    () => new Set(todayWOList.filter((w) => isDirectSaleWorkOrder(w)).map((w) => w.idWO)),
+    [todayWOList]
+  );
+
   const s = report?.summary;
   const transactions = report?.transactions || [];
   const lowItems = report?.stock?.low || [];
   const lowTotal = report?.stock?.lowTotal ?? lowItems.length;
-  const woDoneToday = todayWOList.filter((w) => w.status === 'Selesai').length;
+  const woDoneToday = workshopWOsToday.filter((w) => w.status === 'Selesai').length;
   const unknownCosts = s?.unknownCostTransactions || 0;
 
   return (
@@ -154,7 +164,7 @@ export function HomeView({
                         {rp(trx.total)}
                       </td>
                       <td data-label="WO">
-                        {trx.woId ? (
+                        {trx.woId && !isDirectSaleWoId(trx.woId) && !directSaleWoIds.has(trx.woId) ? (
                           <button
                             type="button"
                             onClick={() =>
@@ -172,6 +182,8 @@ export function HomeView({
                           >
                             {trx.woId}
                           </button>
+                        ) : trx.woId ? (
+                          <StatusChip status="neutral" label="Etalase" />
                         ) : (
                           '—'
                         )}
@@ -211,7 +223,17 @@ export function HomeView({
               <div className="p-3 rounded-2xl bg-[var(--surface-recessed)] text-center">
                 <div className="text-xs text-[var(--muted)]">Aktif</div>
                 <div className="text-lg font-extrabold tabular-nums mt-0.5 text-[var(--warning)]">
-                  {formatCount(report?.workOrders?.pendingAll ?? todayWOList.filter((w) => w.status !== 'Selesai').length)}
+                  {formatCount(
+                    report?.workOrders?.pendingAll != null
+                      ? Math.max(
+                          0,
+                          report.workOrders.pendingAll -
+                            todayWOList.filter(
+                              (w) => isDirectSaleWorkOrder(w) && w.status !== 'Selesai'
+                            ).length
+                        )
+                      : workshopWOsToday.filter((w) => w.status !== 'Selesai').length
+                  )}
                 </div>
               </div>
               <div className="p-3 rounded-2xl bg-[var(--surface-recessed)] text-center">
@@ -223,7 +245,7 @@ export function HomeView({
               <div className="p-3 rounded-2xl bg-[var(--surface-recessed)] text-center">
                 <div className="text-xs text-[var(--muted)]">WO hari ini</div>
                 <div className="text-lg font-extrabold tabular-nums mt-0.5">
-                  {formatCount(todayWOList.length)}
+                  {formatCount(workshopWOsToday.length)}
                 </div>
               </div>
             </div>
@@ -310,8 +332,8 @@ export function HomeView({
         </div>
       </section>
 
-      {/* 3 Quick Action Cards */}
-      <section aria-label="Akses cepat" className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+      {/* Quick Action Cards */}
+      <section aria-label="Akses cepat" className="grid grid-cols-2 xl:grid-cols-4 gap-3.5">
         <a
           href="#/wo"
           className="glass-card glass-card-interactive p-4 flex items-center gap-3.5 no-underline text-inherit"
@@ -320,6 +342,16 @@ export function HomeView({
             <Wrench className="w-5 h-5" />
           </span>
           <div className="font-bold text-sm">WO Baru</div>
+        </a>
+
+        <a
+          href="#/etalase"
+          className="glass-card glass-card-interactive p-4 flex items-center gap-3.5 no-underline text-inherit"
+        >
+          <span className="w-11 h-11 rounded-2xl bg-[var(--warning-soft)] text-[var(--warning)] flex items-center justify-center shrink-0">
+            <Store className="w-5 h-5" />
+          </span>
+          <div className="font-bold text-sm">Etalase</div>
         </a>
 
         <a

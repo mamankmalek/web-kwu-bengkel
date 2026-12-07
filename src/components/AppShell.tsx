@@ -4,6 +4,7 @@ import {
   Wrench,
   ClipboardList,
   Receipt,
+  Store,
   Package,
   BarChart2,
   UserCheck,
@@ -20,6 +21,7 @@ export const NAV_ITEMS: { key: RouteKey; label: string; shortLabel: string }[] =
   { key: 'wo', label: 'WO Baru', shortLabel: 'WO Baru' },
   { key: 'daftar-wo', label: 'Daftar WO', shortLabel: 'WO' },
   { key: 'kasir', label: 'Kasir', shortLabel: 'Kasir' },
+  { key: 'etalase', label: 'Etalase', shortLabel: 'Etalase' },
   { key: 'inventaris', label: 'Inventaris', shortLabel: 'Stok' },
   { key: 'laporan', label: 'Laporan', shortLabel: 'Laporan' },
   { key: 'absen', label: 'Absen KWU', shortLabel: 'Absen' },
@@ -35,6 +37,8 @@ export function NavIcon({ route, className = 'w-[18px] h-[18px]' }: { route: Rou
       return <ClipboardList className={className} strokeWidth={1.9} />;
     case 'kasir':
       return <Receipt className={className} strokeWidth={1.9} />;
+    case 'etalase':
+      return <Store className={className} strokeWidth={1.9} />;
     case 'inventaris':
       return <Package className={className} strokeWidth={1.9} />;
     case 'laporan':
@@ -199,7 +203,7 @@ export function AppShell({
           id="main"
           tabIndex={-1}
           className={`flex-1 w-full max-w-[1440px] mx-auto px-3.5 md:px-6 lg:px-7 pt-2 md:pt-4 focus:outline-none ${
-            route === 'kasir'
+            route === 'kasir' || route === 'etalase'
               ? 'pb-28 md:pb-10'
               : 'pb-24 lg:pb-10'
           }`}
@@ -234,8 +238,8 @@ export function AppShell({
         </main>
       </div>
 
-      {/* Mobile / Tablet Bottom Floating iOS Tab Dock (Hidden on Desktop >= lg, swapped for Mobile Cart Bar on Kasir) */}
-      {route === 'kasir' && mobileCartSlot ? (
+      {/* Mobile / Tablet Bottom Floating iOS Tab Dock (Hidden on Desktop >= lg, swapped for Mobile Cart Bar on Kasir/Etalase) */}
+      {(route === 'kasir' || route === 'etalase') && mobileCartSlot ? (
         mobileCartSlot
       ) : (
         <nav
@@ -267,7 +271,7 @@ export function AppShell({
               onClick={() => onSetMenuOpen(true)}
               aria-label="Menu lainnya"
               className={`flex flex-col items-center justify-center gap-0.5 h-[44px] rounded-[16px] border-0 bg-transparent transition-colors ${
-                ['kasir', 'laporan', 'absen'].includes(route)
+                ['kasir', 'etalase', 'laporan', 'absen'].includes(route)
                   ? 'text-[var(--primary)] font-bold'
                   : 'text-[var(--muted)] font-medium'
               }`}

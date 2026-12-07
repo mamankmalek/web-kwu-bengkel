@@ -3,6 +3,7 @@ export type RouteKey =
   | 'wo'
   | 'daftar-wo'
   | 'kasir'
+  | 'etalase'
   | 'inventaris'
   | 'laporan'
   | 'absen';
@@ -90,6 +91,7 @@ export interface LastTransactionData {
   proofUrl: string;
   tanggal?: string;
   waPhone?: string;
+  isDirectSale?: boolean;
 }
 
 export interface ReportSummary {
@@ -206,4 +208,4 @@ export interface ToastMessage {
   type: 'success' | 'warning' | 'error';
 }
 
-export type CameraTarget = 'proof' | 'attendance' | 'purchase';
+export type CameraTarget = 'proof' | 'etalaseProof' | 'attendance' | 'purchase';

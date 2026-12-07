@@ -27,7 +27,13 @@ import {
   addCartItem,
   computeCartSummary,
   computePresetRange,
+  ETALASE_DEFAULT_PENERIMA,
+  formatManualWoId,
   formatMotorWithType,
+  getUsedWoNumbers,
+  isServiceCategory,
+  MANUAL_WO_MAX,
+  MANUAL_WO_MIN,
   remapCartServicesForMotorType,
   updateCartItemQty,
   validateReportData,
@@ -36,6 +42,7 @@ import { formatCount, labelTgl, normalizeWhatsAppPhone, rp, todayInTimezone, val
 import {
   EMPTY_WO,
   loadAuth,
+  loadEtalaseState,
   loadPendingProof,
   loadSessionState,
   newRequestId,
@@ -48,6 +55,7 @@ import { HomeView } from './components/HomeView';
 import { WoCreateView } from './components/WoCreateView';
 import { WoListView } from './components/WoListView';
 import { KasirView } from './components/KasirView';
+import { EtalaseView } from './components/EtalaseView';
 import { InventarisView } from './components/InventarisView';
 import { LaporanView } from './components/LaporanView';
 import { AbsenView } from './components/AbsenView';
@@ -71,6 +79,7 @@ const VALID_ROUTES = new Set<RouteKey>([
   'wo',
   'daftar-wo',
   'kasir',
+  'etalase',
   'inventaris',
   'laporan',
   'absen',
@@ -81,6 +90,7 @@ const ROUTE_TITLES: Record<RouteKey, string> = {
   wo: 'WO Baru',
   'daftar-wo': 'Daftar WO',
   kasir: 'Kasir',
+  etalase: 'Etalase',
   inventaris: 'Inventaris',
   laporan: 'Laporan',
   absen: 'Absen KWU',
@@ -124,6 +134,14 @@ export default function App() {
   const [checkoutRequest, setCheckoutRequest] = useState<string | null>(
     initialSession.checkoutRequest
   );
+
+  const initialEtalase = useMemo(() => loadEtalaseState(), []);
+  const [etalaseCart, setEtalaseCart] = useState<CartItem[]>(initialEtalase.CART);
+  const [etalaseBuyerName, setEtalaseBuyerName] = useState<string>(initialEtalase.buyerName);
+  const [etalaseCheckoutRequest, setEtalaseCheckoutRequest] = useState<string | null>(
+    initialEtalase.checkoutRequest
+  );
+
   const [pendingProof, setPendingProof] = useState<PendingProof | null>(() =>
     loadPendingProof()
   );
@@ -170,6 +188,15 @@ export default function App() {
   const [sendWa, setSendWa] = useState(false);
   const [emailInput, setEmailInput] = useState('');
   const [waInput, setWaInput] = useState('');
+
+  // Etalase Direct-Sale Evidence states
+  const [etalasePayMethod, setEtalasePayMethod] = useState<'Tunai' | 'QRIS'>('Tunai');
+  const [etalasePaymentProof, setEtalasePaymentProof] = useState<ProofPayload | null>(null);
+  const [etalaseSendEmail, setEtalaseSendEmail] = useState(false);
+  const [etalaseSendWa, setEtalaseSendWa] = useState(false);
+  const [etalaseEmailInput, setEtalaseEmailInput] = useState('');
+  const [etalaseWaInput, setEtalaseWaInput] = useState('');
+
   const [purchaseReceiptPhoto, setPurchaseReceiptPhoto] = useState<ProofPayload | null>(null);
   const [attendanceRawPhoto, setAttendanceRawPhoto] = useState('');
 
@@ -181,8 +208,10 @@ export default function App() {
   const [purchaseModalOpen, setPurchaseModalOpen] = useState(false);
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
   const [confirmPayOpen, setConfirmPayOpen] = useState(false);
+  const [confirmPayMode, setConfirmPayMode] = useState<'wo' | 'etalase'>('wo');
   const [receiptOpen, setReceiptOpen] = useState(false);
   const [lastTrxData, setLastTrxData] = useState<LastTransactionData | null>(null);
+  const etalaseBackingWoRef = useRef<WorkOrder | null>(null);
 
   // Toast
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -233,6 +262,14 @@ export default function App() {
       checkoutRequest,
     });
   }, [cart, activeWO, checkoutRequest]);
+
+  useEffect(() => {
+    writeStored('lbmm_etalase_state', {
+      CART: etalaseCart,
+      buyerName: etalaseBuyerName,
+      checkoutRequest: etalaseCheckoutRequest,
+    });
+  }, [etalaseCart, etalaseBuyerName, etalaseCheckoutRequest]);
 
   useEffect(() => {
     writeStored('lbmm_pending_proof', pendingProof);
@@ -483,7 +520,7 @@ export default function App() {
         setWoDetail(null);
         loadWoList(woListDate);
       }
-    } else if (route === 'kasir') {
+    } else if (route === 'kasir' || route === 'etalase') {
       if (!productsCountRef.current) loadProducts();
     } else if (route === 'inventaris') {
       loadProducts();
@@ -619,6 +656,64 @@ export default function App() {
       notify('Nomor WhatsApp tidak valid.', 'warning');
       return;
     }
+    setConfirmPayMode('wo');
+    setConfirmPayOpen(true);
+  };
+
+  // Etalase Direct-Sale Cart & Checkout
+  const handleAddEtalaseProduct = (prod: ProductRow) => {
+    if (isServiceCategory(prod[5])) {
+      notify('Pembelian etalase hanya untuk oli dan barang fisik.', 'warning');
+      return;
+    }
+    const { nextCart, error } = addCartItem(etalaseCart, prod);
+    if (error) {
+      notify(error, 'warning');
+      return;
+    }
+    setEtalaseCart(nextCart);
+    setEtalaseCheckoutRequest(null);
+  };
+
+  const handleUpdateEtalaseCartQty = (idx: number, delta: number) => {
+    const { nextCart, error } = updateCartItemQty(etalaseCart, idx, delta, products);
+    if (error) {
+      notify(error, 'warning');
+      return;
+    }
+    setEtalaseCart(nextCart);
+    setEtalaseCheckoutRequest(null);
+  };
+
+  const handleRemoveEtalaseCartItem = (idx: number) => {
+    setEtalaseCart((prev) => prev.filter((_, i) => i !== idx));
+    setEtalaseCheckoutRequest(null);
+  };
+
+  const handleClearEtalaseCart = () => {
+    setEtalaseCart([]);
+    setEtalaseCheckoutRequest(null);
+    etalaseBackingWoRef.current = null;
+  };
+
+  const initiateEtalaseCheckout = () => {
+    if (!etalaseCart.length) {
+      notify('Tambahkan oli atau barang etalase terlebih dahulu.', 'warning');
+      return;
+    }
+    if (etalasePayMethod === 'QRIS' && !etalasePaymentProof) {
+      notify('Pembayaran QRIS membutuhkan foto bukti pembayaran.', 'warning');
+      return;
+    }
+    if (etalaseSendEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(etalaseEmailInput.trim())) {
+      notify('Masukkan alamat email pembeli yang valid.', 'warning');
+      return;
+    }
+    if (etalaseSendWa && etalaseWaInput.trim() && !normalizeWhatsAppPhone(etalaseWaInput)) {
+      notify('Nomor WhatsApp tidak valid.', 'warning');
+      return;
+    }
+    setConfirmPayMode('etalase');
     setConfirmPayOpen(true);
   };
 
@@ -731,6 +826,233 @@ export default function App() {
     }
   };
 
+  const currentServerToday = homeReport?.today || todayInTimezone(timezone);
+  const homeDateLabel = labelTgl(currentServerToday) || currentServerToday;
+
+  const ensureEtalaseBackingWO = async (cleanBuyer: string, reqId: string): Promise<WorkOrder> => {
+    const cached = etalaseBackingWoRef.current;
+    if (cached && cached.idWO && cached.idWO !== '-' && cached.tgl === currentServerToday) {
+      return { ...cached, nama: cleanBuyer };
+    }
+
+    const etalaseCode = `ETALASE-${Date.now().toString(36).toUpperCase()}`;
+    const baseObj = {
+      idWO: etalaseCode,
+      nama: cleanBuyer,
+      nopol: 'ETALASE',
+      motor: 'Pembelian Etalase',
+      tipeMotor: 'Matic/Bebek' as const,
+      keluhan: 'Pembelian etalase (tanpa WO)',
+      penerima: ETALASE_DEFAULT_PENERIMA,
+    };
+
+    try {
+      const woRes = await apiClient.call<{
+        idWO?: string;
+        tgl?: string;
+        wo?: Partial<WorkOrder>;
+      }>('simpanWO', {
+        obj: baseObj,
+        idWO: etalaseCode,
+        requestId: `wo-${reqId}`,
+      });
+      const resolvedWo: WorkOrder = {
+        ...baseObj,
+        ...(woRes.wo || {}),
+        idWO: woRes.idWO || woRes.wo?.idWO || etalaseCode,
+        tgl: woRes.tgl || woRes.wo?.tgl || currentServerToday,
+        nama: cleanBuyer,
+      };
+      etalaseBackingWoRef.current = resolvedWo;
+      return resolvedWo;
+    } catch (woErr) {
+      const err = woErr as Error & { code?: string };
+      const msg = String(err.message || '');
+      if (
+        err.code === 'STALE_SESSION' ||
+        err.code === 'AUTH_REQUIRED' ||
+        msg.includes('Koneksi') ||
+        msg.includes('Server belum dapat dihubungi')
+      ) {
+        throw woErr;
+      }
+
+      // Fallback when GAS simpanWO strictly enforces manual WO numbers 1-50
+      let rows = todayWOList;
+      try {
+        const listRaw = await apiClient.call<WorkOrder[] | { list?: WorkOrder[]; data?: WorkOrder[] }>(
+          'getWOList',
+          { tgl: currentServerToday, fresh: true }
+        );
+        rows = Array.isArray(listRaw)
+          ? listRaw
+          : Array.isArray(listRaw?.list)
+          ? listRaw.list
+          : Array.isArray(listRaw?.data)
+          ? listRaw.data
+          : todayWOList;
+      } catch {
+        // use cached todayWOList
+      }
+
+      const used = getUsedWoNumbers(rows);
+      let freeNum: number | null = null;
+      for (let n = MANUAL_WO_MAX; n >= MANUAL_WO_MIN; n--) {
+        if (!used.has(n)) {
+          freeNum = n;
+          break;
+        }
+      }
+      if (freeNum === null) {
+        throw new Error('Slot transaksi harian penuh. Gunakan Kasir WO yang tersedia.');
+      }
+
+      const fallbackId = formatManualWoId(freeNum);
+      const fallbackObj = {
+        ...baseObj,
+        idWO: fallbackId,
+        nomor: freeNum,
+      };
+      const fbRes = await apiClient.call<{
+        idWO?: string;
+        tgl?: string;
+        wo?: Partial<WorkOrder>;
+      }>('simpanWO', {
+        obj: fallbackObj,
+        idWO: fallbackId,
+        nomorWO: freeNum,
+        requestId: `wo-fb-${reqId}`,
+      });
+      const resolvedWo: WorkOrder = {
+        ...fallbackObj,
+        ...(fbRes.wo || {}),
+        idWO: fbRes.idWO || fbRes.wo?.idWO || fallbackId,
+        tgl: fbRes.tgl || fbRes.wo?.tgl || currentServerToday,
+        nama: cleanBuyer,
+      };
+      etalaseBackingWoRef.current = resolvedWo;
+      return resolvedWo;
+    }
+  };
+
+  const executeEtalaseCheckout = async () => {
+    if (checkingOut) return;
+    const reqId = etalaseCheckoutRequest || newRequestId();
+    if (!etalaseCheckoutRequest) setEtalaseCheckoutRequest(reqId);
+
+    const cleanBuyer = etalaseBuyerName.trim() || 'Pelanggan Etalase';
+    const summary = computeCartSummary(etalaseCart);
+    setCheckingOut(true);
+    try {
+      const directWoInfo = await ensureEtalaseBackingWO(cleanBuyer, reqId);
+
+      const res = await apiClient.call<{
+        idTrans?: string;
+        tanggal?: string;
+        total?: number;
+        items?: CartItem[];
+        metode?: string;
+        proofUrl?: string;
+      }>('prosesTransaksi', {
+        cart: etalaseCart,
+        total: summary.total,
+        metode: etalasePayMethod,
+        email: etalaseSendEmail ? etalaseEmailInput.trim() : '',
+        woInfo: directWoInfo,
+        directSale: true,
+        requestId: reqId,
+      });
+
+      const idTrans = res.idTrans || `ETL-${Date.now().toString().slice(-6)}`;
+      let uploadedProofUrl = res.proofUrl || '';
+      const proofSnapshot = etalasePaymentProof;
+
+      if (proofSnapshot && !uploadedProofUrl) {
+        try {
+          const uploadRes = await apiClient.call<{ proofUrl?: string; url?: string }>('uploadBukti', {
+            idTrans,
+            image: proofSnapshot.image,
+            filename: proofSnapshot.filename,
+          });
+          uploadedProofUrl = uploadRes?.proofUrl || uploadRes?.url || '';
+          if (!uploadedProofUrl) throw new Error('Foto belum tersimpan.');
+          setPendingProof(null);
+        } catch {
+          setPendingProof({
+            idTrans,
+            image: proofSnapshot.image,
+            filename: proofSnapshot.filename,
+          });
+          notify('Transaksi tercatat, namun foto gagal diunggah. Anda bisa kirim ulang.', 'warning');
+        }
+      }
+
+      const trxSnapshot: LastTransactionData = {
+        items: res.items || [...etalaseCart],
+        total: res.total ?? summary.total,
+        wo: directWoInfo,
+        metode: res.metode || etalasePayMethod,
+        idTrans,
+        proofUrl: uploadedProofUrl,
+        tanggal: res.tanggal || new Date().toLocaleString('id-ID'),
+        waPhone: etalaseSendWa ? etalaseWaInput.trim() : '',
+        isDirectSale: true,
+      };
+
+      setLastTrxData(trxSnapshot);
+      setConfirmPayOpen(false);
+      setReceiptOpen(true);
+
+      // Reset Etalase cart for next direct buyer
+      etalaseBackingWoRef.current = null;
+      setEtalaseCart([]);
+      setEtalaseBuyerName('');
+      setEtalaseCheckoutRequest(null);
+      setEtalasePayMethod('Tunai');
+      setEtalasePaymentProof(null);
+      setEtalaseSendEmail(false);
+      setEtalaseSendWa(false);
+      setEtalaseEmailInput('');
+      setEtalaseWaInput('');
+
+      apiClient.invalidate(true);
+      loadProducts(true);
+      notify('Pembelian etalase berhasil dicatat.', 'success');
+    } catch (err) {
+      const error = err as Error & { code?: string };
+      if (error.code === 'PRICE_CHANGED') {
+        notify('Harga produk berubah di database. Harga keranjang diperbarui.', 'warning');
+        try {
+          const freshRes = await apiClient.call<ProductRow[] | { data?: ProductRow[] }>('getProduk', { fresh: true });
+          const freshList = Array.isArray(freshRes)
+            ? freshRes
+            : Array.isArray(freshRes?.data)
+            ? freshRes.data
+            : [];
+          setProducts(freshList);
+          setEtalaseCart((prev) =>
+            prev.map((item) => {
+              const found = freshList.find((p) => String(p[0]) === String(item.id));
+              if (!found) return item;
+              const nextPrice = Number(found[3]) || 0;
+              return { ...item, harga: nextPrice, subtotal: nextPrice * item.qty };
+            })
+          );
+          setEtalaseCheckoutRequest(null);
+        } catch {
+          // ignore
+        }
+      } else if (error.code !== 'STALE_SESSION') {
+        if (String(error.message || '').toLowerCase().includes('wo tidak ditemukan')) {
+          etalaseBackingWoRef.current = null;
+        }
+        notify(error.message || 'Transaksi belum dapat diproses.', 'error');
+      }
+    } finally {
+      setCheckingOut(false);
+    }
+  };
+
   const handleRetryProof = async () => {
     if (!pendingProof || retryingProof) return;
     setRetryingProof(true);
@@ -755,6 +1077,8 @@ export default function App() {
   const handleCameraCaptured = (dataUrl: string) => {
     if (cameraTarget === 'proof') {
       setPaymentProof({ image: dataUrl, filename: 'bukti.jpg' });
+    } else if (cameraTarget === 'etalaseProof') {
+      setEtalasePaymentProof({ image: dataUrl, filename: 'bukti.jpg' });
     } else if (cameraTarget === 'purchase') {
       setPurchaseReceiptPhoto({ image: dataUrl, filename: 'nota-pembelian.jpg' });
     } else if (cameraTarget === 'attendance') {
@@ -763,8 +1087,7 @@ export default function App() {
   };
 
   const cartSummary = useMemo(() => computeCartSummary(cart), [cart]);
-  const currentServerToday = homeReport?.today || todayInTimezone(timezone);
-  const homeDateLabel = labelTgl(currentServerToday) || currentServerToday;
+  const etalaseCartSummary = useMemo(() => computeCartSummary(etalaseCart), [etalaseCart]);
 
   return (
     <>
@@ -791,7 +1114,7 @@ export default function App() {
           onRetryProof={handleRetryProof}
           retryingProof={retryingProof}
           mobileCartSlot={
-            parsedRoute.route === 'kasir' ? (
+            parsedRoute.route === 'kasir' || parsedRoute.route === 'etalase' ? (
               <div className="lg:hidden fixed bottom-0 left-0 right-0 z-20 px-3 pb-[max(8px,env(safe-area-inset-bottom))] pointer-events-none">
                 <div className="pointer-events-auto max-w-md mx-auto glass-chrome rounded-[22px] h-[58px] px-3.5 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -800,10 +1123,19 @@ export default function App() {
                     </span>
                     <div className="min-w-0 leading-tight">
                       <div className="text-[11px] font-semibold text-[var(--muted)] tabular-nums">
-                        {formatCount(cartSummary.totalQty)} item
+                        {formatCount(
+                          parsedRoute.route === 'etalase'
+                            ? etalaseCartSummary.totalQty
+                            : cartSummary.totalQty
+                        )}{' '}
+                        item
                       </div>
                       <div className="text-sm font-extrabold tabular-nums truncate">
-                        {rp(cartSummary.total)}
+                        {rp(
+                          parsedRoute.route === 'etalase'
+                            ? etalaseCartSummary.total
+                            : cartSummary.total
+                        )}
                       </div>
                     </div>
                   </div>
@@ -812,17 +1144,28 @@ export default function App() {
                       type="button"
                       onClick={() =>
                         document
-                          .getElementById('kasir-cart-panel')
+                          .getElementById(
+                            parsedRoute.route === 'etalase'
+                              ? 'etalase-cart-panel'
+                              : 'kasir-cart-panel'
+                          )
                           ?.scrollIntoView({ behavior: 'smooth' })
                       }
                       className="ios-btn ios-btn-secondary min-h-[38px] px-3 text-xs"
                     >
-                      Pesanan
+                      {parsedRoute.route === 'etalase' ? 'Keranjang' : 'Pesanan'}
                     </button>
                     <button
                       type="button"
-                      disabled={!cart.length || checkingOut}
-                      onClick={initiateCheckout}
+                      disabled={
+                        checkingOut ||
+                        !(parsedRoute.route === 'etalase' ? etalaseCart.length : cart.length)
+                      }
+                      onClick={
+                        parsedRoute.route === 'etalase'
+                          ? initiateEtalaseCheckout
+                          : initiateCheckout
+                      }
                       className="ios-btn ios-btn-primary min-h-[38px] px-3.5 text-xs"
                     >
                       Bayar
@@ -928,6 +1271,40 @@ export default function App() {
               onSetWaInput={setWaInput}
               onSetActiveMotorType={handleSetActiveMotorType}
               onCheckout={initiateCheckout}
+              onNotify={notify}
+            />
+          )}
+
+          {parsedRoute.route === 'etalase' && (
+            <EtalaseView
+              products={products}
+              cart={etalaseCart}
+              buyerName={etalaseBuyerName}
+              payMethod={etalasePayMethod}
+              paymentProof={etalasePaymentProof}
+              loadingProducts={loadingProducts}
+              checkingOut={checkingOut}
+              sendEmail={etalaseSendEmail}
+              sendWa={etalaseSendWa}
+              emailInput={etalaseEmailInput}
+              waInput={etalaseWaInput}
+              onChangeBuyerName={setEtalaseBuyerName}
+              onSetPayMethod={setEtalasePayMethod}
+              onAddProduct={handleAddEtalaseProduct}
+              onUpdateCartQty={handleUpdateEtalaseCartQty}
+              onRemoveCartItem={handleRemoveEtalaseCartItem}
+              onClearCart={handleClearEtalaseCart}
+              onSetPaymentProof={setEtalasePaymentProof}
+              onOpenCamera={() => {
+                setCameraTarget('etalaseProof');
+                setCameraOpen(true);
+              }}
+              onRefreshProducts={() => loadProducts(true)}
+              onSetSendEmail={setEtalaseSendEmail}
+              onSetSendWa={setEtalaseSendWa}
+              onSetEmailInput={setEtalaseEmailInput}
+              onSetWaInput={setEtalaseWaInput}
+              onCheckout={initiateEtalaseCheckout}
               onNotify={notify}
             />
           )}
@@ -1041,21 +1418,26 @@ export default function App() {
 
       <PaymentConfirmModal
         open={confirmPayOpen}
-        customer={activeWO.nama}
-        woId={activeWO.idWO}
-        total={cartSummary.total}
-        method={payMethod}
-        hasProof={Boolean(paymentProof)}
+        customer={
+          confirmPayMode === 'etalase'
+            ? etalaseBuyerName.trim() || 'Pelanggan Etalase'
+            : activeWO.nama
+        }
+        woId={confirmPayMode === 'etalase' ? 'NON-WO' : activeWO.idWO}
+        isDirectSale={confirmPayMode === 'etalase'}
+        total={confirmPayMode === 'etalase' ? etalaseCartSummary.total : cartSummary.total}
+        method={confirmPayMode === 'etalase' ? etalasePayMethod : payMethod}
+        hasProof={Boolean(confirmPayMode === 'etalase' ? etalasePaymentProof : paymentProof)}
         processing={checkingOut}
         onClose={() => setConfirmPayOpen(false)}
-        onConfirm={executeCheckout}
+        onConfirm={confirmPayMode === 'etalase' ? executeEtalaseCheckout : executeCheckout}
       />
 
       <ReceiptModal
         open={receiptOpen}
         data={lastTrxData}
         profile={profile}
-        defaultWaPhone={sendWa ? waInput : ''}
+        defaultWaPhone={lastTrxData?.waPhone || ''}
         onClose={() => setReceiptOpen(false)}
         onNotify={notify}
       />

@@ -16,6 +16,12 @@ export interface SessionAppState {
   checkoutRequest: string | null;
 }
 
+export interface EtalaseSessionState {
+  CART: CartItem[];
+  buyerName: string;
+  checkoutRequest: string | null;
+}
+
 export interface FormRequestsState {
   wo: string | null;
   purchase: string | null;
@@ -54,6 +60,15 @@ export function loadSessionState(): SessionAppState {
     CART: Array.isArray(state.CART) ? state.CART : [],
     activeWO:
       state.activeWO && state.activeWO.idWO ? state.activeWO : { ...EMPTY_WO },
+    checkoutRequest: state.checkoutRequest || null,
+  };
+}
+
+export function loadEtalaseState(): EtalaseSessionState {
+  const state = readStored<Partial<EtalaseSessionState>>('lbmm_etalase_state', {});
+  return {
+    CART: Array.isArray(state.CART) ? state.CART : [],
+    buyerName: typeof state.buyerName === 'string' ? state.buyerName : '',
     checkoutRequest: state.checkoutRequest || null,
   };
 }

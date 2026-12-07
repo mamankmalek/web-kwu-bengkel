@@ -9,10 +9,11 @@ import {
   MANUAL_WO_MAX,
   MANUAL_WO_MIN,
   MOTOR_TYPES,
+  WORKSHOP_PENERIMA_LIST,
 } from '../utils/business';
 import { clearFormRequest, getOrCreateFormRequest } from '../utils/storage';
 
-const PENERIMA_LIST = ['Dila', 'Kira', 'Mamad', 'Febri', 'Akmal'];
+const PENERIMA_LIST = WORKSHOP_PENERIMA_LIST;
 const WO_NUMBERS = Array.from(
   { length: MANUAL_WO_MAX - MANUAL_WO_MIN + 1 },
   (_, i) => MANUAL_WO_MIN + i
