@@ -1,4 +1,4 @@
-import type { ReportData } from '../types/lbmm';
+import type { ReportCategoryBreakdown, ReportData } from '../types/lbmm';
 
 const DAY_MS = 86400000;
 
@@ -118,7 +118,13 @@ export function csvCell(value: unknown): string {
   return '"' + str.replace(/"/g, '""') + '"';
 }
 
-export function buildReportCSV(data: ReportData): string {
+export function buildReportCSV(
+  data: ReportData,
+  breakdown?: {
+    overall: ReportCategoryBreakdown;
+    dailyByDate: Record<string, ReportCategoryBreakdown>;
+  }
+): string {
   const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   const unknownCosts = Math.max(
     num(data.summary.unknownCostTransactions),
@@ -142,6 +148,12 @@ export function buildReportCSV(data: ReportData): string {
     ['Estimasi laba bersih', unknownCosts ? 'Belum lengkap' : num(data.summary.netProfit)],
     ['Pembelian', num(data.summary.purchases)],
     ['Transaksi', num(data.summary.transactions)],
+    ...(breakdown
+      ? [
+          ['Total jasa (keseluruhan)', num(breakdown.overall.serviceRevenue)],
+          ['Keuntungan barang (keseluruhan)', num(breakdown.overall.goodsProfit)],
+        ]
+      : []),
     [],
     ['Harian'],
     ['Tanggal', 'Omzet', 'Laba kotor', 'Pembelian', 'Biaya operasional', 'Transaksi'],
@@ -153,6 +165,21 @@ export function buildReportCSV(data: ReportData): string {
       num(row.expenses),
       num(row.transactions),
     ]),
+    ...(breakdown
+      ? [
+          [],
+          ['Harian Jasa & Keuntungan Barang'],
+          ['Tanggal', 'Total jasa', 'Keuntungan barang'],
+          ...data.daily.map((row) => {
+            const b = breakdown.dailyByDate[row.date];
+            return [
+              row.date,
+              b ? num(b.serviceRevenue) : '',
+              b ? (unknownDates.has(row.date) ? 'Belum lengkap' : num(b.goodsProfit)) : '',
+            ];
+          }),
+        ]
+      : []),
   ];
 
   return '\uFEFF' + rows.map((row) => row.map(csvCell).join(',')).join('\n');

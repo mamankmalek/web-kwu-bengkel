@@ -3,8 +3,10 @@ import type {
   InventoryStatusFilter,
   MotorType,
   ProductRow,
+  ReportCategoryBreakdown,
   ReportData,
   ReportPreset,
+  TopProductRow,
   WorkOrder,
   WoFilterStatus,
 } from '../types/lbmm';
@@ -27,12 +29,17 @@ export const PHYSICAL_PRODUCT_CATEGORIES: readonly ProductCategory[] = [
   'Consumable Servis',
 ];
 
-export const PRODUCT_ID_RANGES: Record<ProductCategory, { min: number; max: number }> = {
-  Oli: { min: 1, max: 24 },
-  Busi: { min: 25, max: 49 },
-  Sparepart: { min: 50, max: 99 },
-  'Jasa Servis': { min: 100, max: 149 },
-  'Consumable Servis': { min: 150, max: 199 },
+export interface ProductIdRange {
+  min: number;
+  max: number | null;
+}
+
+export const PRODUCT_ID_RANGES: Record<ProductCategory, ProductIdRange[]> = {
+  Oli: [{ min: 1, max: 24 }],
+  Busi: [{ min: 25, max: 49 }],
+  Sparepart: [{ min: 50, max: 99 }],
+  'Jasa Servis': [{ min: 100, max: 249 }],
+  'Consumable Servis': [{ min: 250, max: null }],
 };
 
 export const WORKSHOP_PENERIMA_LIST = ['Dila', 'Kira', 'Mamad', 'Febri', 'Akmal'] as const;
@@ -130,33 +137,54 @@ export function extractProductIdNumber(id: unknown): number | null {
   return Number.isInteger(num) && num > 0 ? num : null;
 }
 
-export function getProductIdRange(category: unknown): { min: number; max: number } | null {
+export function getProductIdRanges(category: unknown): ProductIdRange[] {
   const normalized = normalizeProductCategory(category) as ProductCategory;
-  return PRODUCT_ID_RANGES[normalized] ?? null;
+  return PRODUCT_ID_RANGES[normalized] ?? [];
+}
+
+export function getProductIdRange(category: unknown): ProductIdRange | null {
+  const ranges = getProductIdRanges(category);
+  return ranges[0] ?? null;
+}
+
+export function formatProductIdRangesLabel(category: unknown): string {
+  return getProductIdRanges(category)
+    .map((r) =>
+      r.max === null
+        ? `${formatProductId(r.min)} ke atas`
+        : `${formatProductId(r.min)}–${formatProductId(r.max)}`
+    )
+    .join(', ');
 }
 
 export function getNextProductId(category: unknown, products: ProductRow[]): string | null {
-  const range = getProductIdRange(category);
-  if (!range) return null;
+  const ranges = getProductIdRanges(category);
+  if (!ranges.length) return null;
 
-  const usedInRange = new Set<number>();
-  let maxUsed = range.min - 1;
-
+  const usedNumbers = new Set<number>();
   for (const row of products) {
     const num = extractProductIdNumber(row[0]);
-    if (num !== null && num >= range.min && num <= range.max) {
-      usedInRange.add(num);
-      if (num > maxUsed) maxUsed = num;
+    if (num !== null) usedNumbers.add(num);
+  }
+
+  for (const range of ranges) {
+    let maxUsed = range.min - 1;
+    for (const num of usedNumbers) {
+      if (num >= range.min && (range.max === null || num <= range.max) && num > maxUsed) {
+        maxUsed = num;
+      }
+    }
+    if (range.max === null || maxUsed + 1 <= range.max) {
+      return formatProductId(maxUsed + 1);
     }
   }
 
-  if (maxUsed + 1 <= range.max) {
-    return formatProductId(maxUsed + 1);
-  }
-
-  for (let candidate = range.min; candidate <= range.max; candidate++) {
-    if (!usedInRange.has(candidate)) {
-      return formatProductId(candidate);
+  for (const range of ranges) {
+    if (range.max === null) continue;
+    for (let candidate = range.min; candidate <= range.max; candidate++) {
+      if (!usedNumbers.has(candidate)) {
+        return formatProductId(candidate);
+      }
     }
   }
 
@@ -585,4 +613,179 @@ export function getUsedWoNumbers(rows: WorkOrder[]): Set<number> {
   }
   return used;
 }
+
+export function emptyCategoryBreakdown(): ReportCategoryBreakdown {
+  return {
+    serviceRevenue: 0,
+    serviceQty: 0,
+    sparepartProfit: 0,
+    sparepartRevenue: 0,
+    sparepartQty: 0,
+    goodsProfit: 0,
+    goodsRevenue: 0,
+    goodsQty: 0,
+  };
+}
+
+export function resolveReportItemCategory(
+  id: unknown,
+  name: unknown,
+  explicitCategory: unknown,
+  productById: Map<string, ProductRow>
+): string {
+  const explicit = String(explicitCategory ?? '').trim();
+  if (explicit && explicit !== '-') return normalizeProductCategory(explicit);
+
+  const cleanId = String(id ?? '').trim();
+  const matched = productById.get(cleanId);
+  if (matched && matched[5]) return normalizeProductCategory(matched[5]);
+
+  if (/^JSA/i.test(cleanId)) return 'Jasa Servis';
+  const num = extractProductIdNumber(cleanId);
+  if (num !== null) {
+    if (num >= 1 && num <= 24) return 'Oli';
+    if (num >= 25 && num <= 49) return 'Busi';
+    if (num >= 50 && num <= 99) return 'Sparepart';
+    if (num >= 100 && num <= 249) return 'Jasa Servis';
+    if (num >= 250) return 'Consumable Servis';
+  }
+
+  const cleanName = String(name ?? '').trim();
+  if (/\b(?:servis|service|jasa|tune\s*up)\b/i.test(cleanName)) {
+    return 'Jasa Servis';
+  }
+  return 'Lainnya';
+}
+
+export function computeCategoryBreakdown(
+  topProducts: TopProductRow[],
+  products: ProductRow[]
+): ReportCategoryBreakdown {
+  const result = emptyCategoryBreakdown();
+  const productById = new Map<string, ProductRow>();
+  for (const p of products) {
+    productById.set(String(p[0] || '').trim(), p);
+  }
+
+  for (const row of topProducts) {
+    const qty = Number(row.qty) || 0;
+    const revenue = Number(row.revenue) || 0;
+    const matched = productById.get(String(row.id || '').trim());
+    const fallbackModal = matched ? Number(matched[2]) || 0 : 0;
+    const grossProfit = Number.isFinite(Number(row.grossProfit))
+      ? Number(row.grossProfit)
+      : revenue - fallbackModal * qty;
+    const cat = resolveReportItemCategory(row.id, row.name, row.category, productById);
+
+    if (isServiceCategory(cat)) {
+      result.serviceRevenue += revenue;
+      result.serviceQty += qty;
+    } else {
+      result.goodsRevenue += revenue;
+      result.goodsProfit += grossProfit;
+      result.goodsQty += qty;
+      if (cat === 'Sparepart') {
+        result.sparepartRevenue += revenue;
+        result.sparepartProfit += grossProfit;
+        result.sparepartQty += qty;
+      }
+    }
+  }
+
+  return result;
+}
+
+export function extractInlineDailyBreakdown(
+  report: ReportData,
+  products: ProductRow[]
+): Record<string, ReportCategoryBreakdown> {
+  const map: Record<string, ReportCategoryBreakdown> = {};
+  const productById = new Map<string, ProductRow>();
+  for (const p of products) {
+    productById.set(String(p[0] || '').trim(), p);
+  }
+
+  // 1. Direct fields if backend provides per-day breakdown
+  for (const d of report.daily) {
+    if (Number.isFinite(d.serviceRevenue) && Number.isFinite(d.sparepartProfit)) {
+      map[d.date] = {
+        serviceRevenue: Number(d.serviceRevenue) || 0,
+        serviceQty: Number(d.serviceQty) || 0,
+        sparepartProfit: Number(d.sparepartProfit) || 0,
+        sparepartRevenue: 0,
+        sparepartQty: 0,
+        goodsProfit: Number.isFinite(d.goodsProfit)
+          ? Number(d.goodsProfit) || 0
+          : Number(d.sparepartProfit) || 0,
+        goodsRevenue: 0,
+        goodsQty: 0,
+      };
+    } else if ((Number(d.transactions) || 0) === 0 && (Number(d.revenue) || 0) === 0) {
+      map[d.date] = emptyCategoryBreakdown();
+    }
+  }
+
+  // 2. If transactions include line items, aggregate per date directly
+  const txWithItems = report.transactions.filter(
+    (t) => Array.isArray(t.items) && t.items.length > 0
+  );
+  if (txWithItems.length > 0 && txWithItems.length === report.transactions.length) {
+    for (const d of report.daily) {
+      if (!map[d.date]) map[d.date] = emptyCategoryBreakdown();
+    }
+    for (const trx of txWithItems) {
+      const bucket = map[trx.date] || emptyCategoryBreakdown();
+      for (const item of trx.items || []) {
+        const qty = Number(item.qty) || 0;
+        const revenue = Number.isFinite(Number(item.subtotal))
+          ? Number(item.subtotal)
+          : Number.isFinite(Number(item.revenue))
+          ? Number(item.revenue)
+          : (Number(item.harga) || 0) * qty;
+        const matched = productById.get(String(item.id || '').trim());
+        const unitCost = Number.isFinite(Number(item.modal))
+          ? Number(item.modal)
+          : matched
+          ? Number(matched[2]) || 0
+          : 0;
+        const grossProfit = Number.isFinite(Number(item.grossProfit))
+          ? Number(item.grossProfit)
+          : revenue - unitCost * qty;
+        const cat = resolveReportItemCategory(
+          item.id,
+          item.nama || item.name,
+          item.category || item.kategori,
+          productById
+        );
+
+        if (isServiceCategory(cat)) {
+          bucket.serviceRevenue += revenue;
+          bucket.serviceQty += qty;
+        } else {
+          bucket.goodsRevenue += revenue;
+          bucket.goodsProfit += grossProfit;
+          bucket.goodsQty += qty;
+          if (cat === 'Sparepart') {
+            bucket.sparepartRevenue += revenue;
+            bucket.sparepartProfit += grossProfit;
+            bucket.sparepartQty += qty;
+          }
+        }
+      }
+      map[trx.date] = bucket;
+    }
+    return map;
+  }
+
+  // 3. Single active day optimization: overall topProducts equals that single day
+  const activeDays = report.daily.filter(
+    (d) => (Number(d.transactions) || 0) > 0 || (Number(d.revenue) || 0) > 0
+  );
+  if (activeDays.length === 1 && !map[activeDays[0].date]) {
+    map[activeDays[0].date] = computeCategoryBreakdown(report.topProducts, products);
+  }
+
+  return map;
+}
+
 

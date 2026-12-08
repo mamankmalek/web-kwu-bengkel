@@ -27,10 +27,9 @@ import {
   calcPurchaseTotal,
   calcPurchaseUnitCost,
   extractServiceMotorType,
-  formatProductId,
+  formatProductIdRangesLabel,
   formatServiceNameWithMotorType,
   getNextProductId,
-  getProductIdRange,
   getServiceBaseName,
   isDirectSaleWoId,
   isServiceCategory,
@@ -271,7 +270,7 @@ export function ProductModal({
   }, [open, editingProduct]);
 
   const effectiveId = isEdit ? id.trim() : getNextProductId(kategori, products) || '';
-  const idRange = getProductIdRange(kategori);
+  const idRangeLabel = formatProductIdRangesLabel(kategori);
   const isService = isServiceCategory(kategori);
   const isRangeFull = !isEdit && !effectiveId;
   const hasUnknownCategory =
@@ -354,9 +353,9 @@ export function ProductModal({
             <label htmlFor="prod-id" className="text-xs font-semibold text-[var(--muted)]">
               {isEdit ? 'ID Produk' : 'ID Produk (otomatis)'}
             </label>
-            {idRange && (
+            {idRangeLabel && (
               <span className="font-mono-code text-[11px] font-semibold text-[var(--muted)]">
-                {formatProductId(idRange.min)}–{formatProductId(idRange.max)}
+                {idRangeLabel}
               </span>
             )}
           </div>

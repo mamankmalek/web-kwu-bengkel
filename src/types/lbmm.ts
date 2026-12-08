@@ -113,6 +113,17 @@ export interface ReportSummary {
   unknownCostTransactions?: number;
 }
 
+export interface ReportCategoryBreakdown {
+  serviceRevenue: number;
+  serviceQty: number;
+  sparepartProfit: number;
+  sparepartRevenue: number;
+  sparepartQty: number;
+  goodsProfit: number;
+  goodsRevenue: number;
+  goodsQty: number;
+}
+
 export interface DailyReportRow {
   date: string;
   revenue: number;
@@ -120,6 +131,24 @@ export interface DailyReportRow {
   purchases: number;
   expenses: number;
   transactions: number;
+  serviceRevenue?: number;
+  serviceQty?: number;
+  sparepartProfit?: number;
+  goodsProfit?: number;
+}
+
+export interface ReportTransactionItem {
+  id?: string;
+  nama?: string;
+  name?: string;
+  category?: string;
+  kategori?: string;
+  qty?: number;
+  harga?: number;
+  subtotal?: number;
+  revenue?: number;
+  modal?: number;
+  grossProfit?: number;
 }
 
 export interface ReportTransactionRow {
@@ -134,6 +163,7 @@ export interface ReportTransactionRow {
   grossProfit: number;
   costIncomplete?: boolean;
   proofUrl?: string;
+  items?: ReportTransactionItem[];
 }
 
 export interface TopProductRow {

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   Download,
@@ -9,11 +9,20 @@ import {
 import type {
   DailyReportRow,
   ProductRow,
+  ReportCategoryBreakdown,
   ReportData,
   ReportPreset,
+  TopProductRow,
   WorkOrder,
 } from '../types/lbmm';
-import { isDirectSaleWoId, isServiceCategory, normalizeProductCategory } from '../utils/business';
+import { apiClient } from '../utils/api';
+import {
+  computeCategoryBreakdown,
+  extractInlineDailyBreakdown,
+  isDirectSaleWoId,
+  isServiceCategory,
+  normalizeProductCategory,
+} from '../utils/business';
 import {
   axisMoney,
   buildReportCSV,
@@ -25,6 +34,8 @@ import {
 } from '../utils/format';
 import { triggerFileDownload } from '../utils/receiptExport';
 import { StatusChip } from './LiquidPrimitives';
+
+const dailyBreakdownCache = new Map<string, ReportCategoryBreakdown>();
 
 const PRESETS: { key: ReportPreset; label: string }[] = [
   { key: 'month', label: 'Bulan ini' },
@@ -60,9 +71,100 @@ export function LaporanView({
   onOpenWODetail: (wo: WorkOrder) => void;
 }) {
   const [hoveredDayIndex, setHoveredDayIndex] = useState<number | null>(null);
+  const [dailyBreakdownByDate, setDailyBreakdownByDate] = useState<
+    Record<string, ReportCategoryBreakdown>
+  >({});
+  const [dailyHydrationProgress, setDailyHydrationProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
 
   const s = report?.summary;
   const daily = report?.daily || [];
+  const topProducts = report?.topProducts || [];
+
+  const overallBreakdown = useMemo(
+    () => computeCategoryBreakdown(topProducts, products),
+    [topProducts, products]
+  );
+
+  useEffect(() => {
+    if (!report) {
+      setDailyBreakdownByDate({});
+      setDailyHydrationProgress(null);
+      return;
+    }
+
+    const inlineMap = extractInlineDailyBreakdown(report, products);
+    const seeded: Record<string, ReportCategoryBreakdown> = { ...inlineMap };
+    const missingDates: string[] = [];
+
+    for (const d of report.daily) {
+      if (seeded[d.date]) {
+        if (d.date < report.today) {
+          dailyBreakdownCache.set(d.date, seeded[d.date]);
+        }
+        continue;
+      }
+      if (d.date < report.today && dailyBreakdownCache.has(d.date)) {
+        seeded[d.date] = dailyBreakdownCache.get(d.date)!;
+        continue;
+      }
+      if ((Number(d.transactions) || 0) > 0 || (Number(d.revenue) || 0) > 0) {
+        missingDates.push(d.date);
+      }
+    }
+
+    setDailyBreakdownByDate(seeded);
+    if (missingDates.length === 0) {
+      setDailyHydrationProgress(null);
+      return;
+    }
+
+    // Prioritize most recent days first
+    const queue = [...missingDates].sort((a, b) => b.localeCompare(a));
+    const totalCount = queue.length;
+    let doneCount = 0;
+    let cancelled = false;
+    setDailyHydrationProgress({ done: 0, total: totalCount });
+
+    const runWorker = async () => {
+      while (!cancelled && queue.length > 0) {
+        const day = queue.shift()!;
+        try {
+          const res = await apiClient.call<{ topProducts?: TopProductRow[] }>('getLaporan', {
+            start: day,
+            end: day,
+          });
+          if (cancelled) return;
+          const dayTop = Array.isArray(res?.topProducts) ? res.topProducts : [];
+          const computed = computeCategoryBreakdown(dayTop, products);
+          if (day < report.today) {
+            dailyBreakdownCache.set(day, computed);
+          }
+          setDailyBreakdownByDate((prev) => ({ ...prev, [day]: computed }));
+        } catch {
+          // Skip failed day quietly so other days & overall totals still display
+        } finally {
+          if (!cancelled) {
+            doneCount++;
+            setDailyHydrationProgress(
+              doneCount >= totalCount ? null : { done: doneCount, total: totalCount }
+            );
+          }
+        }
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(3, totalCount) }, () => runWorker());
+    Promise.all(workers).finally(() => {
+      if (!cancelled) setDailyHydrationProgress(null);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [report, products]);
 
   const unknownDates = useMemo(() => {
     const set = new Set<string>();
@@ -78,7 +180,10 @@ export function LaporanView({
 
   const handleDownloadCSV = () => {
     if (!report) return;
-    const csv = buildReportCSV(report);
+    const csv = buildReportCSV(report, {
+      overall: overallBreakdown,
+      dailyByDate: dailyBreakdownByDate,
+    });
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     triggerFileDownload([
       {
@@ -166,8 +271,16 @@ export function LaporanView({
   const cashPct = payTotal > 0 ? Math.round(((s?.cash || 0) / payTotal) * 100) : 0;
   const qrisPct = payTotal > 0 ? 100 - cashPct : 0;
 
-  const topProducts = report?.topProducts || [];
   const maxTopQty = Math.max(1, ...topProducts.map((t) => Number(t.qty) || 0));
+  const activeDailyRows = useMemo(
+    () =>
+      [...daily]
+        .filter((d) => (Number(d.transactions) || 0) > 0 || (Number(d.revenue) || 0) > 0)
+        .sort((a, b) => b.date.localeCompare(a.date)),
+    [daily]
+  );
+  const serviceSharePct =
+    s && s.revenue > 0 ? Math.round((overallBreakdown.serviceRevenue / s.revenue) * 100) : 0;
 
   return (
     <div id="view-laporan" className="ios-enter space-y-4">
@@ -260,7 +373,10 @@ export function LaporanView({
           )}
           <button
             type="button"
-            onClick={onRefresh}
+            onClick={() => {
+              dailyBreakdownCache.clear();
+              onRefresh();
+            }}
             disabled={loading}
             className="ios-btn ios-btn-secondary min-h-[40px] text-xs"
           >
@@ -363,8 +479,11 @@ export function LaporanView({
             <div className="mb-2 px-3 py-1.5 rounded-xl bg-[var(--surface-recessed)] text-xs flex flex-wrap items-center justify-between gap-2 tabular-nums">
               <strong>{dateLabel(hoveredDay.date)}</strong>
               <span>
-                Omzet {rp(hoveredDay.revenue)} · Laba {rp(hoveredDay.grossProfit)} ·{' '}
-                {formatCount(hoveredDay.transactions)} trx
+                Omzet {rp(hoveredDay.revenue)} · Laba {rp(hoveredDay.grossProfit)}
+                {dailyBreakdownByDate[hoveredDay.date]
+                  ? ` · Jasa ${rp(dailyBreakdownByDate[hoveredDay.date].serviceRevenue)} · Keuntungan barang ${rp(dailyBreakdownByDate[hoveredDay.date].goodsProfit)}`
+                  : ''}{' '}
+                · {formatCount(hoveredDay.transactions)} trx
               </span>
             </div>
           )}
@@ -584,6 +703,132 @@ export function LaporanView({
             )}
           </article>
         </div>
+      </section>
+
+      {/* Rekap Jasa & Keuntungan Barang (Per Hari & Keseluruhan) */}
+      <section id="laporan-jasa-barang" className="glass-panel p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <h2 className="text-[1rem] font-bold m-0">Jasa &amp; keuntungan barang</h2>
+          <span className="text-xs text-[var(--muted)] tabular-nums">
+            {dailyHydrationProgress
+              ? `Memuat rincian harian (${formatCount(dailyHydrationProgress.done)}/${formatCount(dailyHydrationProgress.total)})`
+              : `${formatCount(activeDailyRows.length)} hari aktif`}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pb-4 mb-4 border-b border-[var(--border)]">
+          <div>
+            <div className="text-xs font-semibold text-[var(--muted)]">
+              Total jasa (keseluruhan)
+            </div>
+            <div
+              id="laporan-total-jasa"
+              className="text-xl font-extrabold tabular-nums mt-1 text-[var(--primary)]"
+            >
+              {report ? rp(overallBreakdown.serviceRevenue) : '—'}
+            </div>
+            <div className="text-[11px] text-[var(--muted)] mt-1 tabular-nums">
+              {report
+                ? `${formatCount(overallBreakdown.serviceQty)} layanan · ${serviceSharePct}% dari omzet`
+                : '—'}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs font-semibold text-[var(--muted)]">
+              Keuntungan barang (keseluruhan)
+            </div>
+            <div
+              id="laporan-keuntungan-barang"
+              className="text-xl font-extrabold tabular-nums mt-1 text-[var(--success)]"
+            >
+              {report ? rp(overallBreakdown.goodsProfit) : '—'}
+            </div>
+            <div className="text-[11px] text-[var(--muted)] mt-1 tabular-nums">
+              {report
+                ? `${formatCount(overallBreakdown.goodsQty)} item · Oli, Sparepart, Busi & Consumable Servis`
+                : '—'}
+            </div>
+          </div>
+        </div>
+
+        {activeDailyRows.length > 0 ? (
+          <div className="glass-table-wrap">
+            <table id="laporan-jasa-barang-table" className="glass-table responsive-table">
+              <thead>
+                <tr>
+                  <th>Tanggal</th>
+                  <th className="text-right">Trx</th>
+                  <th className="text-right">Total Jasa</th>
+                  <th className="text-right">Keuntungan Barang</th>
+                  <th className="text-right">Omzet Harian</th>
+                </tr>
+              </thead>
+              <tbody>
+                {activeDailyRows.map((row) => {
+                  const b = dailyBreakdownByDate[row.date];
+                  const isPartial = unknownDates.has(row.date);
+                  return (
+                    <tr key={row.date}>
+                      <td data-label="Tanggal" className="font-semibold tabular-nums">
+                        {dateLabel(row.date, true)}
+                        {report && row.date === report.today && (
+                          <span className="text-[11px] font-medium text-[var(--primary)]">
+                            {' '}· Hari ini
+                          </span>
+                        )}
+                      </td>
+                      <td data-label="Transaksi" className="text-right tabular-nums">
+                        {formatCount(row.transactions)}
+                      </td>
+                      <td data-label="Total Jasa" className="text-right tabular-nums font-bold">
+                        {b ? rp(b.serviceRevenue) : 'Memuat...'}
+                      </td>
+                      <td
+                        data-label="Keuntungan Barang"
+                        className="text-right tabular-nums font-bold text-[var(--success)]"
+                      >
+                        {!b ? (
+                          'Memuat...'
+                        ) : isPartial ? (
+                          <StatusChip status="warning" label="Parsial" />
+                        ) : (
+                          rp(b.goodsProfit)
+                        )}
+                      </td>
+                      <td data-label="Omzet Harian" className="text-right tabular-nums">
+                        {rp(row.revenue)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-[var(--border)] bg-[var(--surface-recessed)]/50">
+                  <td className="font-bold">
+                    Keseluruhan ({formatCount(activeDailyRows.length)} hari)
+                  </td>
+                  <td className="text-right tabular-nums font-bold">
+                    {s ? formatCount(s.transactions) : '—'}
+                  </td>
+                  <td className="text-right tabular-nums font-extrabold text-[var(--primary)]">
+                    {rp(overallBreakdown.serviceRevenue)}
+                  </td>
+                  <td className="text-right tabular-nums font-extrabold text-[var(--success)]">
+                    {rp(overallBreakdown.goodsProfit)}
+                  </td>
+                  <td className="text-right tabular-nums font-bold">
+                    {s ? rp(s.revenue) : '—'}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        ) : (
+          <p className="text-xs text-[var(--muted)] m-0">
+            Belum ada transaksi jasa atau barang pada periode ini.
+          </p>
+        )}
       </section>
 
       {/* Penjualan Produk & Jasa Table */}

@@ -5,8 +5,10 @@ import {
   calcPurchaseTotal,
   calcPurchaseUnitCost,
   computeCartSummary,
+  computeCategoryBreakdown,
   computeInventoryAnalytics,
   computePresetRange,
+  extractInlineDailyBreakdown,
   extractMotorType,
   extractServiceMotorType,
   extractWoNumber,
@@ -185,8 +187,8 @@ test('category normalization and sequential product ID generation cover all 5 ra
   assert.equal(getNextProductId('Busi', []), 'PRD025');
   assert.equal(getNextProductId('Sparepart', []), 'PRD050');
   assert.equal(getNextProductId('Jasa Servis', []), 'PRD100');
-  assert.equal(getNextProductId('Consumable Servis', []), 'PRD150');
-  assert.equal(getNextProductId('Consumables servis', []), 'PRD150');
+  assert.equal(getNextProductId('Consumable Servis', []), 'PRD250');
+  assert.equal(getNextProductId('Consumables servis', []), 'PRD250');
 
   // Continues sequentially from highest ID inside each range
   const existing: ProductRow[] = [
@@ -196,15 +198,15 @@ test('category normalization and sequential product ID generation cover all 5 ra
     ['PRD052', 'Kampas', 30000, 45000, 8, 'Sparepart'],
     ['JSA001', 'Servis Legacy', 0, 35000, 0, 'Jasa Servis'],
     ['PRD101', 'Servis CVT', 0, 50000, 0, 'Jasa Servis'],
-    ['PRD150', 'Carb Cleaner', 20000, 30000, 4, 'Consumables servis'],
-    ['PRD151', 'Brake Cleaner', 22000, 32000, 0, 'Consumable Servis'],
+    ['PRD250', 'Carb Cleaner', 20000, 30000, 4, 'Consumables servis'],
+    ['PRD251', 'Brake Cleaner', 22000, 32000, 0, 'Consumable Servis'],
   ];
 
   assert.equal(getNextProductId('Oli', existing), 'PRD005');
   assert.equal(getNextProductId('Busi', existing), 'PRD026');
   assert.equal(getNextProductId('Sparepart', existing), 'PRD053');
   assert.equal(getNextProductId('Jasa Servis', existing), 'PRD102');
-  assert.equal(getNextProductId('Consumable Servis', existing), 'PRD152');
+  assert.equal(getNextProductId('Consumable Servis', existing), 'PRD252');
 
   // Ceiling + gap reuse + full range check
   const almostFullOli: ProductRow[] = Array.from({ length: 24 }, (_, idx) => {
@@ -229,6 +231,41 @@ test('category normalization and sequential product ID generation cover all 5 ra
     'Oli',
   ]);
   assert.equal(getNextProductId('Oli', fullOli), null);
+
+  // Jasa Servis runs continuously from PRD100 to PRD249, while Consumable Servis is open-ended PRD250+
+  const fiftyServices: ProductRow[] = Array.from({ length: 50 }, (_, idx) => [
+    `PRD${String(100 + idx).padStart(3, '0')}`,
+    `Servis ${idx + 1}`,
+    0,
+    35000,
+    0,
+    'Jasa Servis',
+  ]);
+  assert.equal(getNextProductId('Jasa Servis', fiftyServices), 'PRD150');
+  assert.equal(
+    getNextProductId('Jasa Servis', [
+      ...fiftyServices,
+      ['PRD150', 'Servis 51', 0, 40000, 0, 'Jasa Servis'],
+      ['PRD248', 'Servis 149', 0, 45000, 0, 'Jasa Servis'],
+    ]),
+    'PRD249'
+  );
+  const fullServices: ProductRow[] = Array.from({ length: 150 }, (_, idx) => [
+    `PRD${String(100 + idx).padStart(3, '0')}`,
+    `Servis ${idx + 1}`,
+    0,
+    35000,
+    0,
+    'Jasa Servis',
+  ]);
+  assert.equal(getNextProductId('Jasa Servis', fullServices), null);
+  assert.equal(
+    getNextProductId('Consumable Servis', [
+      ...fullServices,
+      ['PRD999', 'Carb Cleaner Bulk', 20000, 35000, 3, 'Consumable Servis'],
+    ]),
+    'PRD1000'
+  );
 
   // Consumable Servis behaves as physical stocked product in analytics & cart
   const analytics = computeInventoryAnalytics(existing);
@@ -381,6 +418,82 @@ test('direct-sale Etalase helpers exclude Jasa Servis, preserve category order, 
     etalaseCatalog.map((r) => r[0]),
     ['PRD001', 'PRD025', 'PRD051', 'PRD150']
   );
+});
+
+test('computeCategoryBreakdown and extractInlineDailyBreakdown calculate Jasa total and Sparepart profit', () => {
+  const catalog: ProductRow[] = [
+    ['PRD001', 'Oli MPX2', 42000, 55000, 10, 'Oli'],
+    ['PRD025', 'Busi NGK', 18000, 28000, 10, 'Busi'],
+    ['PRD051', 'Kampas Rem', 35000, 50000, 5, 'Sparepart'],
+    ['PRD100', 'Servis Ringan (Matic/Bebek)', 0, 45000, 0, 'Jasa Servis'],
+    ['PRD250', 'Carb Cleaner', 20000, 32000, 5, 'Consumable Servis'],
+  ];
+
+  const topProducts = [
+    { id: 'PRD100', name: 'Servis Ringan (Matic/Bebek)', qty: 3, revenue: 135000, grossProfit: 135000 },
+    { id: 'PRD051', name: 'Kampas Rem', category: 'Sparepart', qty: 2, revenue: 100000, grossProfit: 30000 },
+    { id: 'PRD001', name: 'Oli MPX2', category: 'Oli', qty: 2, revenue: 110000, grossProfit: 26000 },
+    { id: 'PRD250', name: 'Carb Cleaner', category: 'Consumable Servis', qty: 1, revenue: 32000, grossProfit: 12000 },
+  ];
+
+  const breakdown = computeCategoryBreakdown(topProducts, catalog);
+  assert.equal(breakdown.serviceRevenue, 135000);
+  assert.equal(breakdown.serviceQty, 3);
+  assert.equal(breakdown.sparepartProfit, 30000);
+  assert.equal(breakdown.sparepartQty, 2);
+  assert.equal(breakdown.goodsProfit, 68000);
+
+  const singleDayReport = {
+    version: 2,
+    today: '2026-12-08',
+    range: { start: '2026-12-08', end: '2026-12-08' },
+    summary: {
+      revenue: 377000,
+      grossProfit: 203000,
+      costOfGoods: 174000,
+      transactions: 2,
+      itemsSold: 8,
+      avgTransaction: 188500,
+      purchases: 0,
+      purchaseCount: 0,
+      operatingExpenses: 0,
+      netProfit: 203000,
+      cash: 377000,
+      qris: 0,
+      previousRevenue: 0,
+      estimatedCostItems: 0,
+    },
+    daily: [
+      {
+        date: '2026-12-08',
+        revenue: 377000,
+        grossProfit: 203000,
+        purchases: 0,
+        expenses: 0,
+        transactions: 2,
+      },
+      {
+        date: '2026-12-07',
+        revenue: 0,
+        grossProfit: 0,
+        purchases: 0,
+        expenses: 0,
+        transactions: 0,
+      },
+    ],
+    transactions: [],
+    topProducts,
+    purchases: [],
+    expenses: [],
+    stock: { value: 0, retailValue: 0, productCount: 5, low: [] },
+    workOrders: { pendingAll: 0, completed: 2, total: 2 },
+  };
+
+  const inline = extractInlineDailyBreakdown(singleDayReport, catalog);
+  assert.equal(inline['2026-12-08'].serviceRevenue, 135000);
+  assert.equal(inline['2026-12-08'].sparepartProfit, 30000);
+  assert.equal(inline['2026-12-08'].goodsProfit, 68000);
+  assert.equal(inline['2026-12-07'].serviceRevenue, 0);
 });
 
 
