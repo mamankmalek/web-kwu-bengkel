@@ -449,7 +449,7 @@ export function WoListView({
                     {!done && (
                       <button
                         type="button"
-                        onClick={() => onOpenCashierWithWO(wo)}
+                        onClick={() => onOpenCashierWithWO({ ...wo, tgl: wo.tgl || date })}
                         className="ios-btn ios-btn-primary min-h-[38px] text-xs px-3.5"
                       >
                         Buka kasir

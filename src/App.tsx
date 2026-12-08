@@ -34,6 +34,7 @@ import {
   isServiceCategory,
   MANUAL_WO_MAX,
   MANUAL_WO_MIN,
+  normalizeWoId,
   remapCartServicesForMotorType,
   updateCartItemQty,
   validateReportData,
@@ -443,9 +444,12 @@ export default function App() {
     }
   }, [timezone]);
 
+  const woDetailSeqRef = useRef(0);
+
   const loadWoDetail = useCallback(
     async (idWO: string, tgl: string) => {
       if (!authRef.current) return;
+      const seq = ++woDetailSeqRef.current;
       setWoDetail(null);
       setLoadingWoDetail(true);
       try {
@@ -453,8 +457,10 @@ export default function App() {
           idWO,
           tgl,
         });
+        if (seq !== woDetailSeqRef.current) return;
         setWoDetail(res);
       } catch (err) {
+        if (seq !== woDetailSeqRef.current) return;
         const error = err as Error & { code?: string };
         if (error.code !== 'STALE_SESSION') {
           notify(error.message || 'Gagal memuat detail WO.', 'error');
@@ -462,7 +468,9 @@ export default function App() {
         setWoDetail(null);
         navigate('#/daftar-wo');
       } finally {
-        setLoadingWoDetail(false);
+        if (seq === woDetailSeqRef.current) {
+          setLoadingWoDetail(false);
+        }
       }
     },
     [navigate, notify]
@@ -722,26 +730,40 @@ export default function App() {
     const reqId = checkoutRequest || newRequestId();
     if (!checkoutRequest) setCheckoutRequest(reqId);
 
-    const summary = computeCartSummary(cart);
+    const targetWO: WorkOrder = {
+      ...activeWO,
+      idWO: normalizeWoId(activeWO.idWO),
+      tgl: validDay(activeWO.tgl) ? activeWO.tgl : todayInTimezone(timezone),
+    };
+    const targetCart = [...cart];
+    const summary = computeCartSummary(targetCart);
     setCheckingOut(true);
     try {
       const res = await apiClient.call<{
         idTrans?: string;
+        idWO?: string;
         tanggal?: string;
         total?: number;
         items?: CartItem[];
         metode?: string;
         proofUrl?: string;
+        wo?: Partial<WorkOrder>;
       }>('prosesTransaksi', {
-        cart,
+        cart: targetCart,
         total: summary.total,
         metode: payMethod,
         email: sendEmail ? emailInput.trim() : '',
-        woInfo: activeWO,
+        woInfo: targetWO,
+        idWO: targetWO.idWO,
         requestId: reqId,
       });
 
-      const idTrans = res.idTrans || activeWO.idWO;
+      const serverWoRaw = String(res.idWO || res.wo?.idWO || '').trim();
+      const serverWoId = serverWoRaw ? normalizeWoId(serverWoRaw) : '';
+      const serverOverrodeWo =
+        Boolean(serverWoId) && serverWoId !== targetWO.idWO;
+
+      const idTrans = res.idTrans || targetWO.idWO;
       let uploadedProofUrl = res.proofUrl || '';
       const proofSnapshot = paymentProof;
 
@@ -765,16 +787,27 @@ export default function App() {
         }
       }
 
+      const resolvedTotal = res.total ?? summary.total;
       const trxSnapshot: LastTransactionData = {
-        items: res.items || [...cart],
-        total: res.total ?? summary.total,
-        wo: { ...activeWO },
+        items: res.items || targetCart,
+        total: resolvedTotal,
+        wo: { ...targetWO, idWO: serverOverrodeWo ? serverWoId : targetWO.idWO },
         metode: res.metode || payMethod,
         idTrans,
         proofUrl: uploadedProofUrl,
         tanggal: res.tanggal || new Date().toLocaleString('id-ID'),
         waPhone: sendWa ? waInput.trim() : '',
       };
+
+      const completedWoId = trxSnapshot.wo.idWO;
+      const markPaid = (rows: WorkOrder[]) =>
+        rows.map((row) =>
+          normalizeWoId(row.idWO) === completedWoId && (!row.tgl || row.tgl === targetWO.tgl)
+            ? { ...row, status: 'Selesai', total: resolvedTotal }
+            : row
+        );
+      setTodayWOList(markPaid);
+      setWoListRows(markPaid);
 
       setLastTrxData(trxSnapshot);
       setConfirmPayOpen(false);
@@ -793,7 +826,14 @@ export default function App() {
 
       apiClient.invalidate(true);
       loadProducts(true);
-      notify('Pembayaran berhasil dicatat.', 'success');
+      if (serverOverrodeWo) {
+        notify(
+          `Server mencatat pembayaran ke ${serverWoId}, bukan ${targetWO.idWO}. Periksa skrip prosesTransaksi.`,
+          'warning'
+        );
+      } else {
+        notify(`Pembayaran ${completedWoId} berhasil dicatat.`, 'success');
+      }
     } catch (err) {
       const error = err as Error & { code?: string };
       if (error.code === 'PRICE_CHANGED') {
@@ -1198,13 +1238,31 @@ export default function App() {
               todayWOList={todayWOList}
               onNotify={notify}
               onCreated={(createdWo) => {
-                setActiveWO(createdWo);
+                const normalizedCreated: WorkOrder = {
+                  ...createdWo,
+                  idWO: normalizeWoId(createdWo.idWO),
+                  tgl: validDay(createdWo.tgl) ? createdWo.tgl : currentServerToday,
+                };
+                setActiveWO(normalizedCreated);
                 setTodayWOList((prev) => [
-                  createdWo,
-                  ...prev.filter((w) => w.idWO !== createdWo.idWO),
+                  normalizedCreated,
+                  ...prev.filter((w) => normalizeWoId(w.idWO) !== normalizedCreated.idWO),
                 ]);
+                if (woListDate === normalizedCreated.tgl) {
+                  setWoListRows((prev) => [
+                    normalizedCreated,
+                    ...prev.filter((w) => normalizeWoId(w.idWO) !== normalizedCreated.idWO),
+                  ]);
+                }
                 setCart([]);
                 setCheckoutRequest(null);
+                setConfirmPayOpen(false);
+                setPayMethod('Tunai');
+                setPaymentProof(null);
+                setSendEmail(false);
+                setSendWa(false);
+                setEmailInput('');
+                setWaInput('');
                 apiClient.invalidate(true);
                 navigate('#/kasir');
               }}
@@ -1229,9 +1287,21 @@ export default function App() {
                 navigate('#/daftar-wo');
               }}
               onOpenCashierWithWO={(wo) => {
-                setActiveWO(wo);
+                const normalizedWo: WorkOrder = {
+                  ...wo,
+                  idWO: normalizeWoId(wo.idWO),
+                  tgl: validDay(wo.tgl) ? wo.tgl : woListDate || currentServerToday,
+                };
+                setActiveWO(normalizedWo);
                 setCart([]);
                 setCheckoutRequest(null);
+                setConfirmPayOpen(false);
+                setPayMethod('Tunai');
+                setPaymentProof(null);
+                setSendEmail(false);
+                setSendWa(false);
+                setEmailInput('');
+                setWaInput('');
                 navigate('#/kasir');
               }}
               onViewReceipt={(trx) => {

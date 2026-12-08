@@ -605,6 +605,14 @@ export function extractWoNumber(idWO: string): number | null {
   return num;
 }
 
+export function normalizeWoId(idWO: unknown): string {
+  const clean = String(idWO ?? '').trim();
+  if (!clean || clean === '-') return clean || '-';
+  const num = extractWoNumber(clean);
+  if (num !== null) return formatManualWoId(num);
+  return clean.toUpperCase();
+}
+
 export function getUsedWoNumbers(rows: WorkOrder[]): Set<number> {
   const used = new Set<number>();
   for (const row of rows) {

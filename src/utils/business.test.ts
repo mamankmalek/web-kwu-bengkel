@@ -22,6 +22,7 @@ import {
   isServiceCategory,
   isServiceMatchingMotorType,
   normalizeProductCategory,
+  normalizeWoId,
   PRODUCT_CATEGORIES,
   remapCartServicesForMotorType,
   sortProductsByCategoryOrder,
@@ -495,5 +496,43 @@ test('computeCategoryBreakdown and extractInlineDailyBreakdown calculate Jasa to
   assert.equal(inline['2026-12-08'].goodsProfit, 68000);
   assert.equal(inline['2026-12-07'].serviceRevenue, 0);
 });
+
+test('normalizeWoId and getUsedWoNumbers preserve non-sequential WO numbers', () => {
+  assert.equal(normalizeWoId('4'), 'WO-004');
+  assert.equal(normalizeWoId('wo-4'), 'WO-004');
+  assert.equal(normalizeWoId('WO 004'), 'WO-004');
+  assert.equal(normalizeWoId('WO-002'), 'WO-002');
+  assert.equal(normalizeWoId('ETALASE-123'), 'ETALASE-123');
+  assert.equal(normalizeWoId('-'), '-');
+
+  const used = getUsedWoNumbers([
+    {
+      idWO: 'WO-001',
+      tgl: '2026-12-08',
+      nama: 'A',
+      nopol: 'L 1 AA',
+      motor: 'Beat',
+      keluhan: '',
+      penerima: 'Kira',
+      status: 'Proses',
+    },
+    {
+      idWO: 'WO-004',
+      tgl: '2026-12-08',
+      nama: 'D',
+      nopol: 'L 4 DD',
+      motor: 'Vario',
+      keluhan: '',
+      penerima: 'Akmal',
+      status: 'Selesai',
+    },
+  ]);
+
+  assert.equal(used.has(1), true);
+  assert.equal(used.has(2), false);
+  assert.equal(used.has(3), false);
+  assert.equal(used.has(4), true);
+});
+
 
 

@@ -9,6 +9,7 @@ import {
   MANUAL_WO_MAX,
   MANUAL_WO_MIN,
   MOTOR_TYPES,
+  normalizeWoId,
   WORKSHOP_PENERIMA_LIST,
 } from '../utils/business';
 import { clearFormRequest, getOrCreateFormRequest } from '../utils/storage';
@@ -71,11 +72,14 @@ export function WoCreateView({
 
     const formattedIdWO = formatManualWoId(selectedNomor);
     const formattedMotor = formatMotorWithType(cleanMotor, tipeMotor);
-    const requestId = getOrCreateFormRequest('wo');
+    const woSignature = `${formattedIdWO}|${cleanNama}|${cleanNopol}|${formattedMotor}|${penerima}`;
+    const requestId = getOrCreateFormRequest('wo', false, woSignature);
     setSubmitting(true);
     const obj = {
       idWO: formattedIdWO,
       nomor: selectedNomor,
+      nomorWO: selectedNomor,
+      noWO: selectedNomor,
       nama: cleanNama,
       nopol: cleanNopol,
       motor: formattedMotor,
@@ -93,12 +97,18 @@ export function WoCreateView({
       }>('simpanWO', {
         obj,
         idWO: formattedIdWO,
+        nomor: selectedNomor,
         nomorWO: selectedNomor,
+        noWO: selectedNomor,
         requestId,
       });
 
       clearFormRequest('wo');
-      const finalIdWO = res.idWO || formattedIdWO;
+      const returnedRaw = String(res.idWO || res.wo?.idWO || '').trim();
+      const normalizedReturned = returnedRaw ? normalizeWoId(returnedRaw) : '';
+      const serverOverrode =
+        Boolean(normalizedReturned) && normalizedReturned !== formattedIdWO;
+      const finalIdWO = normalizedReturned || formattedIdWO;
       const createdWo: WorkOrder = {
         ...obj,
         ...(res.wo || {}),
@@ -112,7 +122,14 @@ export function WoCreateView({
       setTipeMotor('');
       setPenerima('');
       setKeluhan('');
-      onNotify(`${finalIdWO} disimpan.`, 'success');
+      if (serverOverrode) {
+        onNotify(
+          `Server menyimpan sebagai ${finalIdWO}, bukan ${formattedIdWO}. Periksa skrip simpanWO.`,
+          'warning'
+        );
+      } else {
+        onNotify(`${finalIdWO} disimpan.`, 'success');
+      }
       onCreated(createdWo);
     } catch (error) {
       const err = error as Error & { code?: string };

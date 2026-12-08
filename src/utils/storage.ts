@@ -86,26 +86,41 @@ export function newRequestId(): string {
 
 export function getOrCreateFormRequest(
   key: keyof FormRequestsState,
-  fresh = false
+  fresh = false,
+  signature?: string
 ): string {
-  const current = readStored<FormRequestsState>('lbmm_form_requests', {
-    wo: null,
-    purchase: null,
-    expense: null,
-  });
-  if (fresh || !current[key]) {
+  const current = readStored<FormRequestsState & { signatures?: Partial<Record<keyof FormRequestsState, string>> }>(
+    'lbmm_form_requests',
+    {
+      wo: null,
+      purchase: null,
+      expense: null,
+    }
+  );
+  const sigMismatch =
+    typeof signature === 'string' && current.signatures?.[key] !== signature;
+  if (fresh || !current[key] || sigMismatch) {
     current[key] = newRequestId();
+    if (typeof signature === 'string') {
+      current.signatures = { ...(current.signatures || {}), [key]: signature };
+    }
     writeStored('lbmm_form_requests', current);
   }
   return current[key] as string;
 }
 
 export function clearFormRequest(key: keyof FormRequestsState): void {
-  const current = readStored<FormRequestsState>('lbmm_form_requests', {
-    wo: null,
-    purchase: null,
-    expense: null,
-  });
+  const current = readStored<FormRequestsState & { signatures?: Partial<Record<keyof FormRequestsState, string>> }>(
+    'lbmm_form_requests',
+    {
+      wo: null,
+      purchase: null,
+      expense: null,
+    }
+  );
   current[key] = null;
+  if (current.signatures) {
+    delete current.signatures[key];
+  }
   writeStored('lbmm_form_requests', current);
 }

@@ -424,16 +424,22 @@ export function KasirView({
           className="glass-panel p-4 md:p-5 lg:sticky lg:top-[76px] space-y-4"
         >
           <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border)]">
-            <div className="flex items-center gap-2">
-              <ShoppingBag className="w-4 h-4 text-[var(--primary)]" />
+            <div className="flex items-center gap-2 min-w-0">
+              <ShoppingBag className="w-4 h-4 text-[var(--primary)] shrink-0" />
               <h2 className="text-[1rem] font-bold m-0">Pesanan</h2>
+              <span
+                id="kasir-cart-wo-badge"
+                className="font-mono-code text-[11px] font-bold px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--primary)] shrink-0"
+              >
+                {activeWO.idWO}
+              </span>
               <span className="status-chip neutral tabular-nums">{formatCount(summary.totalQty)}</span>
             </div>
             {cart.length > 0 && (
               <button
                 type="button"
                 onClick={onClearCart}
-                className="text-xs font-semibold text-[var(--danger)] hover:underline bg-transparent border-0 p-0"
+                className="text-xs font-semibold text-[var(--danger)] hover:underline bg-transparent border-0 p-0 shrink-0"
               >
                 Kosongkan
               </button>
