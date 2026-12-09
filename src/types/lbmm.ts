@@ -13,6 +13,7 @@ export type ViewMode = 'grid' | 'list';
 export type WoFilterStatus = 'all' | 'pending' | 'done';
 export type InventoryStatusFilter = 'all' | 'safe' | 'low' | 'empty' | 'service';
 export type ReportPreset = 'month' | 'today' | 'week' | 'last-month' | 'custom';
+export type PurchasePeriodPreset = '30d' | 'month' | '90d' | 'year' | 'custom';
 export type MotorType = 'Matic/Bebek' | 'Kopling';
 
 /** [id, nama, modal, jual, stok, kategori, gambar] */

@@ -3,6 +3,8 @@ import type {
   InventoryStatusFilter,
   MotorType,
   ProductRow,
+  PurchasePeriodPreset,
+  PurchaseRow,
   ReportCategoryBreakdown,
   ReportData,
   ReportPreset,
@@ -395,6 +397,67 @@ export function computePresetRange(
     start = end.slice(0, 7) + '-01';
   }
   return { start, end };
+}
+
+export function computePurchasePresetRange(
+  preset: Exclude<PurchasePeriodPreset, 'custom'>,
+  serverToday: string
+): { start: string; end: string } {
+  const end = serverToday;
+  if (preset === 'month') {
+    return { start: end.slice(0, 7) + '-01', end };
+  }
+  if (preset === '90d') {
+    return { start: addDays(end, -89), end };
+  }
+  if (preset === 'year') {
+    return { start: addDays(end, -365), end };
+  }
+  return { start: addDays(end, -29), end };
+}
+
+export function filterPurchases(
+  rows: PurchaseRow[],
+  methodFilter: string,
+  query: string
+): PurchaseRow[] {
+  const term = String(query || '').trim().toLowerCase();
+  return rows.filter((row) => {
+    if (methodFilter !== 'all' && String(row.method || '') !== methodFilter) {
+      return false;
+    }
+    if (!term) return true;
+    return [row.product, row.supplier, row.staff, row.method, row.productSource, row.date]
+      .some((v) => String(v || '').toLowerCase().includes(term));
+  });
+}
+
+export function summarizePurchases(rows: PurchaseRow[]): {
+  count: number;
+  totalSpend: number;
+  totalQty: number;
+  ownMoneyTotal: number;
+  canMoneyTotal: number;
+} {
+  return rows.reduce(
+    (acc, row) => {
+      const total = Number(row.total) || 0;
+      const qty = Number(row.qty) || 0;
+      acc.count += 1;
+      acc.totalSpend += total;
+      acc.totalQty += qty;
+      if (row.method === 'Pakai uang sendiri') acc.ownMoneyTotal += total;
+      else if (row.method === 'Cash pakai uang kaleng') acc.canMoneyTotal += total;
+      return acc;
+    },
+    {
+      count: 0,
+      totalSpend: 0,
+      totalQty: 0,
+      ownMoneyTotal: 0,
+      canMoneyTotal: 0,
+    }
+  );
 }
 
 export function filterWorkOrders(

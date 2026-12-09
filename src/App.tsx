@@ -13,6 +13,8 @@ import type {
   PendingProof,
   ProductRow,
   ProofPayload,
+  PurchasePeriodPreset,
+  PurchaseRow,
   ReportData,
   ReportPreset,
   RouteKey,
@@ -27,6 +29,7 @@ import {
   addCartItem,
   computeCartSummary,
   computePresetRange,
+  computePurchasePresetRange,
   ETALASE_DEFAULT_PENERIMA,
   extractMotorType,
   formatManualWoId,
@@ -175,9 +178,18 @@ export default function App() {
   );
   const [reportEnd, setReportEnd] = useState<string>(() => todayInTimezone('Asia/Jakarta'));
 
+  // Inventaris purchase log controls
+  const [purchasePreset, setPurchasePreset] = useState<PurchasePeriodPreset>('30d');
+  const [purchaseStart, setPurchaseStart] = useState<string>(
+    () => computePurchasePresetRange('30d', todayInTimezone('Asia/Jakarta')).start
+  );
+  const [purchaseEnd, setPurchaseEnd] = useState<string>(() => todayInTimezone('Asia/Jakarta'));
+  const [inventoryPurchases, setInventoryPurchases] = useState<PurchaseRow[] | null>(null);
+
   // Loading states
   const [loadingHome, setLoadingHome] = useState(false);
   const [loadingProducts, setLoadingProducts] = useState(false);
+  const [loadingInventoryPurchases, setLoadingInventoryPurchases] = useState(false);
   const [loadingWoList, setLoadingWoList] = useState(false);
   const [loadingWoDetail, setLoadingWoDetail] = useState(false);
   const [loadingReport, setLoadingReport] = useState(false);
@@ -503,6 +515,30 @@ export default function App() {
     [notify]
   );
 
+  const loadInventoryPurchases = useCallback(
+    async (start: string, end: string, fresh = false) => {
+      if (!authRef.current) return;
+      setLoadingInventoryPurchases(true);
+      try {
+        const raw = await apiClient.call('getLaporan', {
+          start,
+          end,
+          ...(fresh ? { fresh: true } : {}),
+        });
+        const validated = validateReportData(raw);
+        setInventoryPurchases(validated.purchases);
+      } catch (err) {
+        const error = err as Error & { code?: string };
+        if (error.code !== 'STALE_SESSION') {
+          notify(error.message || 'Gagal memuat catatan pembelian.', 'error');
+        }
+      } finally {
+        setLoadingInventoryPurchases(false);
+      }
+    },
+    [notify]
+  );
+
   // Initial load on auth
   useEffect(() => {
     if (!auth) return;
@@ -536,6 +572,7 @@ export default function App() {
       if (!productsCountRef.current) loadProducts();
     } else if (route === 'inventaris') {
       loadProducts();
+      loadInventoryPurchases(purchaseStart, purchaseEnd);
       if (!fullReportRef.current) {
         const { start, end } = computePresetRange('month', todayInTimezone(timezone));
         loadFullReport(start, end);
@@ -548,6 +585,8 @@ export default function App() {
     auth,
     parsedRoute,
     woListDate,
+    purchaseStart,
+    purchaseEnd,
     reportStart,
     reportEnd,
     timezone,
@@ -556,6 +595,7 @@ export default function App() {
     loadWoDetail,
     loadWoList,
     loadProducts,
+    loadInventoryPurchases,
     loadFullReport,
   ]);
 
@@ -1403,8 +1443,28 @@ export default function App() {
             <InventarisView
               products={products}
               topProducts={fullReport?.topProducts || homeReport?.topProducts || []}
+              purchases={inventoryPurchases ?? fullReport?.purchases ?? []}
               loading={loadingProducts}
+              loadingPurchases={loadingInventoryPurchases}
+              purchasePreset={purchasePreset}
+              purchaseStart={purchaseStart}
+              purchaseEnd={purchaseEnd}
+              serverToday={currentServerToday}
               onRefresh={() => loadProducts(true)}
+              onSelectPurchasePreset={(p) => {
+                setPurchasePreset(p);
+                if (p !== 'custom') {
+                  const next = computePurchasePresetRange(p, currentServerToday);
+                  setPurchaseStart(next.start);
+                  setPurchaseEnd(next.end);
+                }
+              }}
+              onChangePurchaseRange={(start, end) => {
+                setPurchasePreset('custom');
+                setPurchaseStart(start);
+                setPurchaseEnd(end);
+              }}
+              onRefreshPurchases={() => loadInventoryPurchases(purchaseStart, purchaseEnd, true)}
               onAddProduct={() => {
                 setEditingProduct(null);
                 setProductModalOpen(true);
@@ -1556,7 +1616,8 @@ export default function App() {
         }}
         onSaved={() => {
           loadProducts(true);
-          if (parsedRoute.route === 'laporan') {
+          loadInventoryPurchases(purchaseStart, purchaseEnd, true);
+          if (parsedRoute.route === 'laporan' || fullReportRef.current) {
             loadFullReport(reportStart, reportEnd, true);
           }
         }}

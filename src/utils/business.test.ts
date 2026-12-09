@@ -8,10 +8,12 @@ import {
   computeCategoryBreakdown,
   computeInventoryAnalytics,
   computePresetRange,
+  computePurchasePresetRange,
   extractInlineDailyBreakdown,
   extractMotorType,
   extractServiceMotorType,
   extractWoNumber,
+  filterPurchases,
   filterWorkOrders,
   formatManualWoId,
   formatMotorWithType,
@@ -26,9 +28,10 @@ import {
   PRODUCT_CATEGORIES,
   remapCartServicesForMotorType,
   sortProductsByCategoryOrder,
+  summarizePurchases,
   updateCartItemQty,
 } from './business';
-import type { ProductRow, WorkOrder } from '../types/lbmm';
+import type { ProductRow, PurchaseRow, WorkOrder } from '../types/lbmm';
 
 const sampleProducts: ProductRow[] = [
   ['PRD001', 'Oli MPX2 0.8L', 42000, 55000, 2, 'Oli'],
@@ -534,5 +537,61 @@ test('normalizeWoId and getUsedWoNumbers preserve non-sequential WO numbers', ()
   assert.equal(used.has(4), true);
 });
 
+test('purchase log helpers compute ranges, filter rows, and summarize totals', () => {
+  assert.deepEqual(computePurchasePresetRange('30d', '2026-12-09'), {
+    start: '2026-11-10',
+    end: '2026-12-09',
+  });
+  assert.deepEqual(computePurchasePresetRange('month', '2026-12-09'), {
+    start: '2026-12-01',
+    end: '2026-12-09',
+  });
+  assert.deepEqual(computePurchasePresetRange('year', '2026-12-09'), {
+    start: '2025-12-09',
+    end: '2026-12-09',
+  });
 
+  const samplePurchases: PurchaseRow[] = [
+    {
+      date: '2026-12-08',
+      product: 'Oli MPX2 0.8L',
+      qty: 6,
+      total: 240000,
+      supplier: 'Toko Jaya Motor',
+      staff: 'Dila',
+      method: 'Pakai uang sendiri',
+      unitCost: 40000,
+      salePrice: 55000,
+      productSource: 'Produk katalog',
+    },
+    {
+      date: '2026-12-09',
+      product: 'Busi NGK CPR9EA',
+      qty: 10,
+      total: 180000,
+      supplier: 'Astra Part',
+      staff: 'Kira',
+      method: 'Cash pakai uang kaleng',
+      unitCost: 18000,
+      salePrice: 28000,
+      productSource: 'Produk baru',
+    },
+  ];
 
+  const byMethod = filterPurchases(samplePurchases, 'Cash pakai uang kaleng', '');
+  assert.equal(byMethod.length, 1);
+  assert.equal(byMethod[0].product, 'Busi NGK CPR9EA');
+
+  const bySearch = filterPurchases(samplePurchases, 'all', 'jaya');
+  assert.equal(bySearch.length, 1);
+  assert.equal(bySearch[0].staff, 'Dila');
+
+  const summary = summarizePurchases(samplePurchases);
+  assert.deepEqual(summary, {
+    count: 2,
+    totalSpend: 420000,
+    totalQty: 16,
+    ownMoneyTotal: 240000,
+    canMoneyTotal: 180000,
+  });
+});
