@@ -1,0 +1,575 @@
+// Google Apps Script, terikat pada spreadsheet LBMM.
+// Atur APP_PASSWORD di Project Settings > Script properties sebelum deployment.
+
+const SS = SpreadsheetApp.getActiveSpreadsheet(); // <-- (DITAMBAHKAN AGAR TIDAK ERROR SS IS NOT DEFINED)
+
+const KWU_STAFF = ['Dila','Kira','Mamad','Febri','Akmal'];
+const KWU_FUNGSIO = ['Radhit','Vanza','Meuthia','Kevin','Jawahir'];
+const ATTENDANCE_GROUPS = {staff: KWU_STAFF, fungsio: KWU_FUNGSIO};
+const ATTENDANCE_HEADERS = ['ID_Absen','Waktu_Server','Nama_Staf','Waktu_Bukti','Latitude','Longitude','Akurasi_Meter','Foto_URL','Request_ID','Kelompok_KWU'];
+const ATTENDANCE_RECAP_HEADERS = ['ID_Absen','Waktu_Server','Nama','Waktu_Bukti','Latitude','Longitude','Akurasi_Meter','Foto_URL','Request_ID','Kelompok_KWU'];
+const ATTENDANCE_RECAP_SHEETS = {staff:'Rekap_Absen_Staf',fungsio:'Rekap_Absen_Fungsio'};
+const SESSION_SECONDS = 21600;
+const PRODUCT_HEADERS = ['ID_Produk', 'Nama_Produk', 'Harga_Modal', 'Harga_Jual', 'Stok', 'Kategori', 'Link_Gambar'];
+const SALE_HEADERS = ['ID_Transaksi', 'Tanggal', 'Total', 'Metode', 'Penerima', 'ID_WO', 'Nama_Konsumen', 'No_Polisi', 'Bukti_URL', 'Request_ID', 'WO_Tanggal', 'Email_Status', 'Status_Transaksi'];
+const DETAIL_HEADERS = ['ID_Transaksi', 'ID_Produk', 'Nama_Produk', 'Jumlah', 'Subtotal', 'Harga_Modal_Satuan', 'Harga_Jual_Satuan', 'Kategori', 'Stok_Sebelum', 'Stok_Sesudah'];
+const WO_HEADERS = ['ID_WO', 'Tanggal', 'Nama_Konsumen', 'No_Polisi', 'Tipe_Motor', 'Keluhan', 'Penerima_Servis', 'Status', 'ID_Transaksi', 'Request_ID'];
+const PURCHASE_HEADERS = ['ID_Pembelian', 'Tanggal', 'ID_Produk', 'Nama_Produk', 'Jumlah', 'Harga_Satuan', 'Total', 'Pemasok', 'Catatan', 'Request_ID', 'Status_Transaksi', 'Stok_Sebelum', 'Modal_Sebelum', 'Stok_Sesudah', 'Modal_Sesudah', 'KWU_Jaga', 'Metode_Pembayaran', 'Nota_URL', 'Jenis_Pembelian', 'Harga_Jual_Satuan', 'Harga_Jual_Sebelum', 'Sumber_Produk'];
+const EXPENSE_HEADERS = ['ID_Pengeluaran', 'Tanggal', 'Kategori', 'Catatan', 'Jumlah', 'Request_ID'];
+
+function tglKey(d) {
+  if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)) return validateDate(d);
+  return Utilities.formatDate(new Date(d), SS.getSpreadsheetTimeZone(), 'yyyy-MM-dd');
+}
+function jamStr(d) { return Utilities.formatDate(new Date(d), SS.getSpreadsheetTimeZone(), 'HH:mm'); }
+function todayKey() { return tglKey(new Date()); }
+function apiError(code, message) { const err = new Error(message); err.code = code; throw err; }
+function jsonOutput(value) { return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON); }
+function doGet(e) { return handleRequest(e && e.parameter || {}, false); }
+function doPost(e) {
+  try {
+    const payload = JSON.parse(e && e.postData && e.postData.contents || '{}');
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) apiError('INVALID_REQUEST', 'Format permintaan tidak valid.');
+    return handleRequest(payload, true);
+  } catch (err) { return jsonOutput({ status: 'error', code: err.code || 'INVALID_REQUEST', message: err.message || 'Permintaan tidak valid.' }); }
+}
+function handleRequest(p, isPost) {
+  try {
+    const action = p.action;
+    if (action === 'apiInfo') return jsonOutput({ version: 2, authRequired: true });
+    if (action === 'login') {
+      if (!isPost) apiError('METHOD_NOT_ALLOWED', 'Login harus memakai POST.');
+      return jsonOutput(login(p.password));
+    }
+    requireSession(p.token);
+    if (action === 'logout') {
+      if (!isPost) apiError('METHOD_NOT_ALLOWED', 'Keluar harus memakai POST.');
+      CacheService.getScriptCache().remove('session:' + p.token);
+      return jsonOutput({ status: 'success' });
+    }
+    const readActions = ['getProduk', 'getWOList', 'getWODetail', 'getProfil', 'getLaporan'];
+    if (!isPost && readActions.indexOf(action) === -1) apiError('METHOD_NOT_ALLOWED', 'Perubahan data harus memakai POST.');
+    let result;
+    switch (action) {
+      case 'getAttendance': result = withLock(function () { return getAttendanceLogic(p.date); }); break;
+      case 'recordAttendance': result = withLock(function () { return recordAttendanceLogic(p); }); break;
+      case 'getProduk': result = withLock(function () { if (SS.getSheetByName('Produk')) ensureSheet('Produk', PRODUCT_HEADERS); return getProdukList(); }); break;
+      case 'getProfil': result = getProfilData(); break;
+      case 'getWOList': result = getWOListLogic(p.tgl); break;
+      case 'getWODetail': result = getWODetailLogic(p.idWO, p.tgl); break;
+      case 'getLaporan': result = getLaporanData(p.start, p.end); break;
+      case 'simpanWO': result = withLock(function () { return simpanWOLogic(p.obj || {}, p.requestId); }); break;
+      case 'tambahProduk': result = withLock(function () { return tambahProdukLogic(p.obj || {}); }); break;
+      case 'updateProduk': result = withLock(function () { return updateProdukLogic(p.obj || {}); }); break;
+      case 'prosesTransaksi': result = prosesTransaksiLogic(p.cart, p.total, p.metode, p.email, p.woInfo, p.requestId); break;
+      case 'uploadBukti': result = withLock(function () { return uploadBuktiLogic(p.idTrans, p.image, p.filename); }); break;
+      case 'recordPurchase': result = withLock(function () { return recordPurchaseLogic(p); }); break;
+      case 'recordExpense': result = withLock(function () { return recordExpenseLogic(p); }); break;
+      default: apiError('UNKNOWN_ACTION', 'Permintaan tidak dikenal.');
+    }
+    return jsonOutput(result);
+  } catch (err) {
+    Logger.log('API ' + (p.action || '') + ': ' + err.toString());
+    return jsonOutput({ status: 'error', code: err.code || 'SERVER_ERROR', message: err.code ? err.message : 'Data belum dapat diproses. Coba lagi atau hubungi pengelola.' });
+  }
+}
+function configuredPassword() {
+  const password = PropertiesService.getScriptProperties().getProperty('APP_PASSWORD');
+  if (!password) apiError('SETUP_REQUIRED', 'Kata sandi aplikasi belum diatur oleh pengelola.');
+  return password;
+}
+function passwordHash(password) { return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, password)); }
+function login(password) {
+  const expected = configuredPassword();
+  const entered = typeof password === 'string' ? password : '';
+  let mismatch = expected.length ^ entered.length;
+  for (let i = 0; i < Math.max(expected.length, entered.length); i++) mismatch |= (expected.charCodeAt(i) || 0) ^ (entered.charCodeAt(i) || 0);
+  if (mismatch !== 0) apiError('INVALID_PASSWORD', 'Kata sandi salah.');
+  const token = Utilities.getUuid() + '-' + Utilities.getUuid();
+  const expiresAt = Date.now() + SESSION_SECONDS * 1000;
+  CacheService.getScriptCache().put('session:' + token, JSON.stringify({ expiresAt: expiresAt, passwordHash: passwordHash(expected) }), SESSION_SECONDS);
+  return { status: 'success', token: token, expiresAt: expiresAt };
+}
+function requireSession(token) {
+  const password = configuredPassword();
+  if (typeof token !== 'string' || !/^[a-f0-9-]{73}$/i.test(token)) apiError('AUTH_REQUIRED', 'Masuk kembali untuk melanjutkan.');
+  const raw = CacheService.getScriptCache().get('session:' + token);
+  let session;
+  try { session = JSON.parse(raw || 'null'); } catch (err) { session = null; }
+  if (!session || session.expiresAt <= Date.now() || session.passwordHash !== passwordHash(password)) apiError('AUTH_REQUIRED', 'Sesi berakhir. Masuk kembali untuk melanjutkan.');
+}
+function withLock(callback) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) apiError('BUSY', 'Ada proses lain yang berjalan. Coba lagi sebentar.');
+  try { return callback(); } finally { lock.releaseLock(); }
+}
+function textValue(value, limit) { return String(value == null ? '' : value).trim().slice(0, limit || 300); }
+function sheetText(value, limit) { const s = textValue(value, limit); return /^[=+@]/.test(s) ? "'" + s : s; }
+function idValue(value, label) {
+  const id = textValue(value, 100);
+  if (!/^[a-zA-Z0-9._-]{1,100}$/.test(id)) apiError('INVALID_INPUT', (label || 'ID') + ' tidak valid.');
+  return id;
+}
+function numberValue(value, label, minimum, integer) {
+  if (value === '' || value == null || typeof value === 'boolean') apiError('INVALID_INPUT', label + ' harus berupa angka.');
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < minimum || n > 100000000000 || (integer && !Number.isInteger(n))) apiError('INVALID_INPUT', label + ' tidak valid.');
+  return n;
+}
+function rowsFor(name) { const sheet = SS.getSheetByName(name); return sheet ? sheet.getDataRange().getValues().slice(1) : []; }
+function ensureSheet(name, headers) {
+  let sheet = SS.getSheetByName(name);
+  if (!sheet) sheet = SS.insertSheet(name);
+  if (sheet.getMaxColumns() < headers.length) sheet.insertColumnsAfter(sheet.getMaxColumns(), headers.length - sheet.getMaxColumns());
+  if (sheet.getLastRow() === 0) sheet.appendRow(headers);
+  else {
+    const existing = sheet.getRange(1, 1, 1, headers.length).getValues()[0];
+    headers.forEach(function (header, i) { if (!existing[i]) sheet.getRange(1, i + 1).setValue(header); });
+  }
+  return sheet;
+}
+function getProdukList() { return rowsFor('Produk').filter(function (r) { return r[0] !== ''; }).map(function (r) { if (r[6] == null) r[6] = ''; return r; }); }
+function assertInventoryReady(productId) {
+  if (rowsFor('Penjualan').some(function (r) { return r[0] && r[12] && r[12] !== 'Selesai'; })) apiError('TRANSACTION_INCOMPLETE', 'Ada pembayaran yang belum selesai. Pengelola perlu memeriksa stok sebelum perubahan berikutnya.');
+  const ids = Array.isArray(productId) ? productId : productId ? [productId] : null;
+  if (rowsFor('Pembelian').some(function (r) { return r[0] && r[10] && r[10] !== 'Selesai' && (!ids || ids.indexOf(String(r[2])) !== -1); })) apiError('PURCHASE_INCOMPLETE', 'Ada pembelian yang belum selesai. Pengelola perlu memeriksa stok produk ini.');
+}
+function woCreatedResult(row, duplicate) {
+  const day = tglKey(row[1]);
+  return { status: 'success', idWO: row[0], tgl: day, tanggal: Utilities.formatDate(new Date(row[1]), SS.getSpreadsheetTimeZone(), 'dd/MM/yyyy HH:mm'), duplicate: Boolean(duplicate), wo: { idWO: row[0], tgl: day, jam: jamStr(row[1]), nama: row[2], nopol: row[3], motor: row[4], keluhan: row[5], penerima: row[6], status: row[7] || 'Proses' } };
+}
+function simpanWOLogic(obj, requestId) {
+  requestId = idValue(requestId, 'ID permintaan');
+  const previous = rowsFor('WO').find(function (r) { return String(r[9]) === requestId; });
+  if (previous) return woCreatedResult(previous, true);
+  const nama = sheetText(obj.nama, 120), nopol = sheetText(obj.nopol, 30), motor = sheetText(obj.motor, 120), penerima = sheetText(obj.penerima, 120);
+  if (!nama || !nopol || !motor || !penerima) apiError('INVALID_INPUT', 'Nama, nomor polisi, motor, dan penerima wajib diisi.');
+  if (KWU_STAFF.indexOf(penerima) === -1) apiError('INVALID_INPUT', 'Penerima servis harus staf KWU: Dila, Kira, Mamad, Febri, atau Akmal.');
+  const sheet = ensureSheet('WO', WO_HEADERS), day = todayKey();
+  let max = 0;
+  rowsFor('WO').forEach(function (r) { if (r[1] && tglKey(r[1]) === day) max = Math.max(max, Number(String(r[0]).replace('WO-', '')) || 0); });
+  const idWO = 'WO-' + String(max + 1).padStart(3, '0'), now = new Date();
+  const row = [idWO, now, nama, nopol, motor, sheetText(obj.keluhan, 1000), penerima, 'Proses', '', requestId];
+  sheet.appendRow(row);
+  return woCreatedResult(row, false);
+}
+function validateProduct(obj) {
+  const product = { id: idValue(obj.id, 'ID produk'), nama: sheetText(obj.nama, 160), modal: numberValue(obj.modal, 'Harga modal', 0), jual: numberValue(obj.jual, 'Harga jual', 0), stok: numberValue(obj.stok, 'Stok', 0, true), kategori: sheetText(obj.kategori || 'Oli', 80) };
+  if (!product.nama) apiError('INVALID_INPUT', 'Nama produk wajib diisi.');
+  if (Object.prototype.hasOwnProperty.call(obj, 'gambar')) product.gambar = imageLink(obj.gambar);
+  return product;
+}
+function imageLink(value) {
+  if (typeof value !== 'string') apiError('INVALID_IMAGE_LINK', 'Isi tautan foto dengan URL HTTPS, atau kosongkan.');
+  const url = value.trim();
+  if (url && (url.length > 4096 || !/^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?(?:[/?#][^\s]*)?$/i.test(url))) apiError('INVALID_IMAGE_LINK', 'Tautan foto harus memakai HTTPS.');
+  return url;
+}
+function tambahProdukLogic(obj) {
+  const product = validateProduct(obj);
+  assertInventoryReady(product.id);
+  const sheet = ensureSheet('Produk', PRODUCT_HEADERS);
+  if (getProdukList().some(function (r) { return String(r[0]) === product.id; })) apiError('DUPLICATE_PRODUCT', 'ID produk sudah digunakan.');
+  sheet.appendRow([product.id, product.nama, product.modal, product.jual, product.stok, product.kategori, product.gambar || '']);
+  return { status: 'success' };
+}
+function updateProdukLogic(obj) {
+  const product = validateProduct(obj), sheet = SS.getSheetByName('Produk');
+  assertInventoryReady(product.id);
+  if (!sheet) apiError('NOT_FOUND', 'Sheet Produk tidak ditemukan.');
+  const data = sheet.getDataRange().getValues(), index = data.findIndex(function (r, i) { return i > 0 && String(r[0]) === product.id; });
+  if (index < 0) apiError('NOT_FOUND', 'Produk tidak ditemukan.');
+  ensureSheet('Produk', PRODUCT_HEADERS);
+  const values = [product.nama, product.modal, product.jual, product.stok, product.kategori];
+  if (product.gambar !== undefined) values.push(product.gambar);
+  sheet.getRange(index + 1, 2, 1, values.length).setValues([values]);
+  return { status: 'success' };
+}
+function isFinalSale(row) { return row[0] && (!row[12] || row[12] === 'Selesai'); }
+function saleResult(row, duplicate) {
+  const details = rowsFor('Detail_Penjualan').filter(function (r) { return String(r[0]) === String(row[0]); });
+  return { status: 'success', idTrans: row[0], total: Number(row[2]) || 0, metode: row[3], emailStatus: row[11] || 'tidak ada', proofUrl: row[8] || '', duplicate: Boolean(duplicate), items: details.map(function (r) { const qty = Number(r[3]) || 0, subtotal = Number(r[4]) || 0; return { id: r[1], nama: r[2], qty: qty, harga: qty ? subtotal / qty : 0, subtotal: subtotal }; }) };
+}
+function findWORow(idWO, day) {
+  const sheet = SS.getSheetByName('WO');
+  if (!sheet) apiError('NOT_FOUND', 'WO tidak ditemukan.');
+  const data = sheet.getDataRange().getValues();
+  const index = data.findIndex(function (r, i) { return i > 0 && String(r[0]) === idWO && r[1] && tglKey(r[1]) === day; });
+  if (index < 0) apiError('NOT_FOUND', 'WO tidak ditemukan pada tanggal tersebut.');
+  return { sheet: sheet, index: index, row: data[index] };
+}
+function prosesTransaksiLogic(cart, submittedTotal, metode, email, woInfo, requestId) {
+  requestId = idValue(requestId, 'ID permintaan');
+  const outcome = withLock(function () {
+    const sales = rowsFor('Penjualan');
+    const previous = sales.find(function (r) { return String(r[9]) === requestId; });
+    if (previous) {
+      if (!isFinalSale(previous)) apiError('TRANSACTION_INCOMPLETE', 'Transaksi sebelumnya belum selesai. Hubungi pengelola sebelum mengulang pembayaran.');
+      return { result: saleResult(previous, true) };
+    }
+    if (!Array.isArray(cart) || !cart.length || cart.length > 200) apiError('INVALID_INPUT', 'Keranjang tidak valid.');
+    if (metode !== 'Tunai' && metode !== 'QRIS') apiError('INVALID_INPUT', 'Metode pembayaran tidak valid.');
+    email = textValue(email, 254);
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) apiError('INVALID_INPUT', 'Alamat email tidak valid.');
+    woInfo = woInfo || {};
+    const woId = idValue(woInfo.idWO, 'ID WO'), woDay = validateDate(woInfo.tgl);
+    const wo = findWORow(woId, woDay), paid = cariTrx(petaTransaksi(), wo.row, woDay);
+    const incomplete = sales.some(function (r) { return r[0] && !isFinalSale(r) && (String(r[0]) === String(wo.row[8] || '') || (String(r[5]) === woId && (r[10] || tglKey(r[1])) === woDay)); });
+    if (incomplete) apiError('TRANSACTION_INCOMPLETE', 'Pembayaran WO sebelumnya belum selesai. Hubungi pengelola sebelum mengulang pembayaran.');
+    if (paid || wo.row[7] === 'Selesai' || wo.row[8]) apiError('WO_ALREADY_PAID', 'WO sudah dibayar. Buka nota dari daftar WO.');
+    const stockSheet = SS.getSheetByName('Produk');
+    if (!stockSheet) apiError('NOT_FOUND', 'Produk tidak ditemukan.');
+    const products = stockSheet.getDataRange().getValues();
+    const grouped = Object.create(null);
+    cart.forEach(function (item) {
+      if (!item || typeof item !== 'object') apiError('INVALID_INPUT', 'Item keranjang tidak valid.');
+      const id = idValue(item.id, 'ID produk'), qty = numberValue(item.qty, 'Jumlah barang', 1, true);
+      grouped[id] = (grouped[id] || 0) + qty;
+    });
+    assertInventoryReady(Object.keys(grouped));
+    const items = Object.keys(grouped).map(function (id) {
+      const index = products.findIndex(function (r, i) { return i > 0 && String(r[0]) === id; });
+      if (index < 0) apiError('NOT_FOUND', 'Produk ' + id + ' tidak ditemukan.');
+      const p = products[index], qty = grouped[id];
+      const price = numberValue(p[3], 'Harga jual produk', 0), cost = numberValue(p[2], 'Harga modal produk', 0), stock = numberValue(p[4], 'Stok produk', 0, true);
+      if (p[5] !== 'Jasa Servis' && stock < qty) apiError('STOCK_CHANGED', 'Stok ' + p[1] + ' tidak mencukupi. Muat ulang produk.');
+      return { id: id, nama: p[1], qty: qty, harga: price, subtotal: qty * price, cost: cost, category: p[5] || 'Lainnya', row: index + 1, oldStock: stock };
+    });
+    const total = items.reduce(function (sum, item) { return sum + item.subtotal; }, 0);
+    if (!Number.isFinite(Number(submittedTotal)) || Number(submittedTotal) !== total) apiError('PRICE_CHANGED', 'Harga produk berubah. Muat ulang keranjang dan konfirmasi total pembayaran.');
+    const sheetJual = ensureSheet('Penjualan', SALE_HEADERS), sheetDetail = ensureSheet('Detail_Penjualan', DETAIL_HEADERS);
+    const idTrans = 'TRX-' + Date.now() + '-' + Utilities.getUuid().slice(0, 8), now = new Date();
+    const sale = [idTrans, now, total, metode, wo.row[6] || 'Admin', woId, wo.row[2], wo.row[3], '', requestId, woDay, email ? 'menunggu' : 'tidak ada', 'Memproses'];
+    const saleIndex = sheetJual.getLastRow() + 1;
+    sheetJual.appendRow(sale);
+    try {
+      const detailStart = sheetDetail.getLastRow() + 1;
+      const detailEnd = detailStart + items.length - 1;
+      if (sheetDetail.getMaxRows() < detailEnd) sheetDetail.insertRowsAfter(sheetDetail.getMaxRows(), detailEnd - sheetDetail.getMaxRows());
+      sheetDetail.getRange(detailStart, 1, items.length, DETAIL_HEADERS.length).setValues(items.map(function (item) { return [idTrans, sheetText(item.id), sheetText(item.nama), item.qty, item.subtotal, item.cost, item.harga, sheetText(item.category), item.oldStock, item.category === 'Jasa Servis' ? item.oldStock : item.oldStock - item.qty]; }));
+      items.forEach(function (item) { if (item.category !== 'Jasa Servis') stockSheet.getRange(item.row, 5).setValue(item.oldStock - item.qty); });
+      wo.sheet.getRange(wo.index + 1, 8, 1, 2).setValues([['Selesai', idTrans]]);
+      sheetJual.getRange(saleIndex, 13).setValue('Selesai');
+      SpreadsheetApp.flush();
+    } catch (err) {
+      let restored = true;
+      try { items.forEach(function (item) { if (item.category !== 'Jasa Servis') stockSheet.getRange(item.row, 5).setValue(item.oldStock); }); } catch (rollbackError) { restored = false; }
+      try { wo.sheet.getRange(wo.index + 1, 8, 1, 2).setValues([[wo.row[7] || 'Proses', wo.row[8] || '']]); } catch (rollbackError) { restored = false; }
+      try {
+        const detailData = sheetDetail.getDataRange().getValues();
+        for (let i = detailData.length - 1; i >= 1; i--) if (detailData[i][0] === idTrans) sheetDetail.deleteRow(i + 1);
+      } catch (rollbackError) { restored = false; }
+      if (restored) { try { sheetJual.deleteRow(saleIndex); } catch (rollbackError) { restored = false; } }
+      if (!restored) apiError('TRANSACTION_INCOMPLETE', 'Penyimpanan terhenti. Hubungi pengelola sebelum mengulang pembayaran.');
+      throw err;
+    }
+    sale[12] = 'Selesai';
+    return { result: saleResult(sale, false), email: email, sale: sale, wo: wo.row, items: items };
+  });
+  if (outcome.email) {
+    const emailStatus = sendReceipt(outcome.email, outcome.sale, outcome.wo, outcome.items);
+    outcome.result.emailStatus = emailStatus;
+    try { withLock(function () { const sheet = SS.getSheetByName('Penjualan'), data = sheet.getDataRange().getValues(); const i = data.findIndex(function (r) { return r[0] === outcome.result.idTrans; }); if (i > 0) sheet.getRange(i + 1, 12).setValue(emailStatus); }); } catch (err) { Logger.log('Status email belum disimpan: ' + err); }
+  }
+  return outcome.result;
+}
+function escapeHtml(value) { return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+function rupiah(value) { return 'Rp ' + Number(value || 0).toLocaleString('id-ID'); }
+function sendReceipt(email, sale, wo, items) {
+  const profil = getProfilData();
+  const itemHtml = items.map(function (item) { return '<tr><td style="padding:8px 0">' + escapeHtml(item.nama) + '<br><small>' + item.qty + ' x ' + rupiah(item.harga) + '</small></td><td style="text-align:right">' + rupiah(item.subtotal) + '</td></tr>'; }).join('');
+  const body = '<div style="font-family:Arial,sans-serif;max-width:420px;margin:auto;padding:24px;border:1px solid #ddd"><div style="text-align:center;margin-bottom:12px"><img src="https://lh3.googleusercontent.com/d/1UyFmKqy67OOp0ozVS1aaJFmYRZ_ywwsT" alt="Logo LBMM" width="180" style="display:inline-block;max-width:100%;height:auto;background:#fff"></div><h2>' + escapeHtml(profil.nama) + '</h2><p>' + escapeHtml(profil.alamat) + '<br>' + escapeHtml(profil.hp) + '</p><p>Transaksi: ' + escapeHtml(sale[0]) + '<br>WO: ' + escapeHtml(sale[5]) + '<br>Konsumen: ' + escapeHtml(wo[2]) + '<br>Nomor polisi: ' + escapeHtml(wo[3]) + '<br>Motor: ' + escapeHtml(wo[4]) + '<br>Keluhan: ' + escapeHtml(wo[5]) + '<br>Penerima: ' + escapeHtml(wo[6]) + '<br>Pembayaran: ' + escapeHtml(sale[3]) + '</p><table style="width:100%">' + itemHtml + '</table><h3 style="text-align:right">Total: ' + rupiah(sale[2]) + '</h3><p>Terima kasih atas kunjungan Anda.</p></div>';
+  try { MailApp.sendEmail({ to: email, subject: 'Nota Servis dan Pembelian - ' + profil.nama, htmlBody: body }); return 'terkirim'; }
+  catch (err) { Logger.log('Email gagal: ' + err); return 'gagal'; }
+}
+function getProfilData() {
+  const rows = rowsFor('Profil'), data = rows[0] || [];
+  return { nama: data[0] || 'KASIR LBMM', alamat: data[1] || '-', hp: data[2] || '-' };
+}
+function uploadBuktiLogic(idTrans, image, filename) {
+  idTrans = idValue(idTrans, 'ID transaksi');
+  const sheet = SS.getSheetByName('Penjualan');
+  if (!sheet) apiError('NOT_FOUND', 'Transaksi tidak ditemukan.');
+  const data = sheet.getDataRange().getValues(), index = data.findIndex(function (r, i) { return i > 0 && String(r[0]) === idTrans; });
+  if (index < 0 || !isFinalSale(data[index])) apiError('NOT_FOUND', 'Transaksi selesai tidak ditemukan.');
+  if (data[index][8]) return { status: 'success', idTrans: idTrans, proofUrl: data[index][8], duplicate: true };
+  ensureSheet('Penjualan', SALE_HEADERS);
+  if (typeof image !== 'string' || image.length > 7100000) apiError('INVALID_IMAGE', 'Ukuran foto terlalu besar. Maksimal 5 MB.');
+  const match = /^data:image\/(jpeg|png|webp);base64,([a-zA-Z0-9+/]+={0,2})$/.exec(image);
+  if (!match) apiError('INVALID_IMAGE', 'Gunakan foto JPEG, PNG, atau WebP.');
+  const bytes = Utilities.base64Decode(match[2]);
+  if (!bytes.length || bytes.length > 5 * 1024 * 1024) apiError('INVALID_IMAGE', 'Ukuran foto tidak valid. Maksimal 5 MB.');
+  const b = function (i) { return (bytes[i] || 0) & 255; }, type = match[1];
+  const valid = type === 'jpeg' ? b(0) === 255 && b(1) === 216 && b(2) === 255 : type === 'png' ? b(0) === 137 && b(1) === 80 && b(2) === 78 && b(3) === 71 : b(0) === 82 && b(1) === 73 && b(2) === 70 && b(3) === 70 && b(8) === 87 && b(9) === 69 && b(10) === 66 && b(11) === 80;
+  if (!valid) apiError('INVALID_IMAGE', 'Isi berkas bukan foto yang didukung.');
+  const props = PropertiesService.getScriptProperties();
+  let folderId = props.getProperty('PAYMENT_FOLDER_ID'), folder;
+  if (folderId) folder = DriveApp.getFolderById(folderId);
+  else { folder = DriveApp.createFolder('LBMM Bukti Pembayaran'); props.setProperty('PAYMENT_FOLDER_ID', folder.getId()); }
+  const extension = type === 'jpeg' ? 'jpg' : type;
+  let file = null;
+  ['jpg', 'png', 'webp'].some(function (ext) {
+    const matches = folder.getFilesByName(idTrans + '-bukti.' + ext);
+    while (matches.hasNext()) { const candidate = matches.next(); if (!candidate.isTrashed()) { file = candidate; return true; } }
+    return false;
+  });
+  if (!file) file = folder.createFile(Utilities.newBlob(bytes, 'image/' + type, idTrans + '-bukti.' + extension));
+  sheet.getRange(index + 1, 9).setValue(file.getUrl());
+  return { status: 'success', idTrans: idTrans, proofUrl: file.getUrl() };
+}
+function recordPurchaseLogic(p) {
+  const requestId = idValue(p.requestId, 'ID permintaan');
+  const previous = rowsFor('Pembelian').find(function (r) { return String(r[9]) === requestId; });
+  if (previous) {
+    if (previous[10] && previous[10] !== 'Selesai') apiError('PURCHASE_INCOMPLETE', 'Pembelian sebelumnya belum selesai. Hubungi pengelola sebelum mengulang.');
+    return {status:'success',id:previous[0],productId:previous[2],total:Number(previous[6]) || 0,stock:previous[18] === 'direct' ? null : Number(previous[13]) || 0,unitCost:previous[18] === 'direct' ? Number(previous[5]) || 0 : Number(previous[14]) || 0,salePrice:previous[19] == null || previous[19] === '' ? null : Number(previous[19]),purchaseType:previous[18] || 'stock',duplicate:true};
+  }
+  if (p.purchaseType && p.purchaseType !== 'stock') apiError('INVALID_INPUT', 'Semua pembelian sekarang masuk stok. Muat ulang website untuk memakai form terbaru.');
+  const mode = p.productMode || 'existing';
+  if (mode !== 'existing' && mode !== 'new') apiError('INVALID_INPUT', 'Pilih produk katalog atau produk baru.');
+  const qty = numberValue(p.qty, 'Jumlah pembelian', 1, true), total = numberValue(p.total, 'Total harga pembelian', 1, true);
+  const unitCost = total / qty, salePrice = numberValue(p.salePrice, 'Harga jual ke pelanggan', 0), date = entryDate(p.date);
+  if (p.unitCost != null && Math.abs(numberValue(p.unitCost, 'Harga beli per unit', 0) * qty - total) > 0.5) apiError('INVALID_INPUT', 'Harga beli, jumlah, dan total pembelian tidak sesuai.');
+  const staff = sheetText(p.staff, 120), method = textValue(p.method);
+  if (!staff || ['Pakai uang sendiri','Cash pakai uang kaleng'].indexOf(method) === -1) apiError('INVALID_INPUT', 'Nama KWU jaga dan metode pembayaran wajib diisi.');
+  const isNew = mode === 'new', id = isNew ? 'PRD-' + Utilities.getUuid() : idValue(p.productId, 'ID produk');
+  assertInventoryReady(isNew ? undefined : id);
+  const sheet = ensureSheet('Produk', PRODUCT_HEADERS), products = sheet.getDataRange().getValues();
+  let index = -1, name, category, oldStock = 0, oldCost = 0, oldSalePrice = 0;
+  if (isNew) {
+    name = sheetText(p.productName, 160); category = textValue(p.category || 'Sparepart', 80);
+    if (!name) apiError('INVALID_INPUT', 'Nama produk baru wajib diisi.');
+    if (['Sparepart','Oli'].indexOf(category) === -1) apiError('INVALID_INPUT', 'Kategori pembelian harus Oli atau Sparepart.');
+    const normalized = function (value) { return textValue(value, 160).replace(/\s+/g, ' ').toLowerCase(); };
+    if (products.some(function (r, i) { return i > 0 && normalized(r[1]) === normalized(name); })) apiError('DUPLICATE_PRODUCT', 'Nama produk sudah ada. Pilih produk tersebut dari katalog untuk menambah stok.');
+  } else {
+    index = products.findIndex(function (r, i) { return i > 0 && String(r[0]) === id; });
+    if (index < 0) apiError('NOT_FOUND', 'Produk tidak ditemukan.');
+    const product = products[index];
+    if (product[5] === 'Jasa Servis') apiError('INVALID_INPUT', 'Pembelian stok hanya untuk barang.');
+    name = product[1]; category = product[5];
+    oldStock = numberValue(product[4], 'Stok produk', 0, true); oldCost = numberValue(product[2], 'Harga modal produk', 0); oldSalePrice = numberValue(product[3], 'Harga jual produk', 0);
+  }
+  const nextStock = oldStock + qty, nextCost = Math.round((oldStock * oldCost + total) / nextStock * 100) / 100;
+  const log = ensureSheet('Pembelian', PURCHASE_HEADERS), purchaseId = 'BELI-' + Date.now() + '-' + Utilities.getUuid().slice(0, 8);
+  const receiptUrl = saveEvidenceImage(p.image, 'purchase-' + requestId, 'PURCHASE_FOLDER_ID', 'LBMM Nota Pembelian');
+  const rowIndex = log.getLastRow() + 1;
+  log.appendRow([purchaseId,date,id,sheetText(name),qty,unitCost,total,sheetText(p.supplier,160),sheetText(p.note,1000),requestId,'Memproses',oldStock,oldCost,nextStock,nextCost,staff,method,receiptUrl,'stock',salePrice,oldSalePrice,isNew ? 'Produk baru' : 'Produk katalog']);
+  try {
+    if (isNew) sheet.appendRow([id,name,nextCost,salePrice,nextStock,category,'']);
+    else sheet.getRange(index + 1, 3, 1, 3).setValues([[nextCost,salePrice,nextStock]]);
+    log.getRange(rowIndex, 11).setValue('Selesai'); SpreadsheetApp.flush();
+  } catch (err) {
+    let restored = true;
+    try {
+      if (isNew) {
+        const createdIndex = sheet.getDataRange().getValues().findIndex(function (r, i) { return i > 0 && String(r[0]) === id; });
+        if (createdIndex > 0) sheet.deleteRow(createdIndex + 1);
+      } else sheet.getRange(index + 1, 3, 1, 3).setValues([[oldCost,oldSalePrice,oldStock]]);
+    } catch (rollbackError) { restored = false; }
+    if (restored) { try { log.deleteRow(rowIndex); } catch (rollbackError) { restored = false; } }
+    if (!restored) apiError('PURCHASE_INCOMPLETE', 'Penyimpanan pembelian terhenti. Hubungi pengelola sebelum mengulang.');
+    throw err;
+  }
+  return {status:'success',id:purchaseId,productId:id,productName:name,total:total,stock:nextStock,unitCost:nextCost,salePrice:salePrice,purchaseType:'stock',productCreated:isNew};
+}
+function recordExpenseLogic(p) {
+  const requestId = idValue(p.requestId, 'ID permintaan');
+  const previous = rowsFor('Pengeluaran').find(function (r) { return String(r[5]) === requestId; });
+  if (previous) return { status: 'success', id: previous[0], duplicate: true };
+  const amount = numberValue(p.amount, 'Jumlah pengeluaran', 1), category = sheetText(p.category, 120), date = entryDate(p.date);
+  if (!category) apiError('INVALID_INPUT', 'Kategori pengeluaran wajib diisi.');
+  const id = 'BIAYA-' + Date.now() + '-' + Utilities.getUuid().slice(0, 8);
+  ensureSheet('Pengeluaran', EXPENSE_HEADERS).appendRow([id, date, category, sheetText(p.note, 1000), amount, requestId]);
+  return { status: 'success', id: id };
+}
+function validateDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) apiError('INVALID_DATE', 'Tanggal harus dalam format YYYY-MM-DD.');
+  const parsed = new Date(value + 'T00:00:00Z');
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) apiError('INVALID_DATE', 'Tanggal tidak valid.');
+  return value;
+}
+function entryDate(value) { const day = value ? validateDate(value) : todayKey(); if (day > todayKey()) apiError('INVALID_DATE', 'Tanggal tidak boleh melewati hari ini.'); return day; }
+function offsetDate(day, offset) { const d = new Date(day + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + offset); return d.toISOString().slice(0, 10); }
+function petaTransaksi() {
+  const byId = Object.create(null), byWO = Object.create(null);
+  rowsFor('Penjualan').forEach(function (r) {
+    if (!isFinalSale(r) || !r[1]) return;
+    const t = { idTrans: r[0], waktu: r[1], total: Number(r[2]) || 0, metode: r[3], proofUrl: r[8] || '', woDate: r[10] || tglKey(r[1]) };
+    byId[r[0]] = t; byWO[r[5] + '|' + t.woDate] = t;
+  });
+  return { byId: byId, byWO: byWO };
+}
+function cariTrx(peta, row, tgl) { return row[8] && peta.byId[row[8]] || peta.byWO[row[0] + '|' + tgl] || null; }
+function getWOListLogic(tgl) {
+  const day = tgl ? validateDate(tgl) : todayKey(), peta = petaTransaksi();
+  const list = rowsFor('WO').filter(function (r) { return r[0] && r[1] && tglKey(r[1]) === day; }).map(function (r) {
+    const t = cariTrx(peta, r, day);
+    return { idWO: r[0], tgl: day, jam: jamStr(r[1]), nama: r[2], nopol: r[3], motor: r[4], keluhan: r[5], penerima: r[6], status: t ? 'Selesai' : r[7] || 'Proses', total: t ? t.total : null, metode: t ? t.metode : null };
+  });
+  return { tgl: day, list: list };
+}
+function getWODetailLogic(idWO, tgl) {
+  const day = validateDate(tgl), found = findWORow(idValue(idWO, 'ID WO'), day), r = found.row, t = cariTrx(petaTransaksi(), r, day);
+  const items = t ? rowsFor('Detail_Penjualan').filter(function (x) { return x[0] === t.idTrans; }).map(function (x) { const qty = Number(x[3]) || 0, sub = Number(x[4]) || 0; return { id: x[1], nama: x[2], qty: qty, subtotal: sub, harga: qty ? sub / qty : 0 }; }) : [];
+  return { status: 'success', wo: { idWO: r[0], tgl: day, jam: jamStr(r[1]), nama: r[2], nopol: r[3], motor: r[4], keluhan: r[5], penerima: r[6], status: t ? 'Selesai' : r[7] || 'Proses' }, transaksi: t ? { idTrans: t.idTrans, waktu: Utilities.formatDate(new Date(t.waktu), SS.getSpreadsheetTimeZone(), 'dd/MM/yyyy HH:mm'), total: t.total, metode: t.metode, proofUrl: t.proofUrl } : null, items: items };
+}
+function getLaporanData(start, end) {
+  const today = todayKey();
+  start = start ? validateDate(start) : today.slice(0, 8) + '01'; end = end ? validateDate(end) : today;
+  const days = Math.round((new Date(end + 'T00:00:00Z') - new Date(start + 'T00:00:00Z')) / 86400000) + 1;
+  if (start > end || end > today || days > 366) apiError('INVALID_RANGE', 'Pilih periode maksimal 366 hari, sampai hari ini.');
+  const previousStart = offsetDate(start, -days), previousEnd = offsetDate(start, -1);
+  const inRange = function (day) { return day >= start && day <= end; };
+  const dailyMap = Object.create(null), selectedSales = Object.create(null), productMap = Object.create(null), productTotals = Object.create(null), categoryTotals = Object.create(null);
+  for (let day = start; day <= end; day = offsetDate(day, 1)) dailyMap[day] = { date: day, revenue: 0, grossProfit: 0, purchases: 0, expenses: 0, transactions: 0 };
+  const summary = { revenue: 0, grossProfit: 0, costOfGoods: 0, transactions: 0, itemsSold: 0, avgTransaction: 0, purchases: 0, purchaseCount: 0, operatingExpenses: 0, netProfit: 0, cash: 0, qris: 0, previousRevenue: 0, revenueChange: null, estimatedCostItems: 0, unknownCostTransactions: 0 };
+  const products = getProdukList();
+  products.forEach(function (p) { productMap[String(p[0])] = p; });
+  const stock = { value: 0, retailValue: 0, low: [], productCount: products.length };
+  products.forEach(function (p) {
+    if (p[5] === 'Jasa Servis') return;
+    const qty = Math.max(0, Number(p[4]) || 0);
+    stock.value += qty * (Number(p[2]) || 0); stock.retailValue += qty * (Number(p[3]) || 0);
+    if (qty <= 5) stock.low.push({ id: p[0], name: p[1], stock: qty });
+  });
+  stock.low.sort(function (a, b) { return a.stock - b.stock; });
+  let harian = 0, bulanan = 0;
+  rowsFor('Penjualan').forEach(function (r) {
+    if (!isFinalSale(r) || !r[1]) return;
+    const day = tglKey(r[1]), revenue = Number(r[2]) || 0;
+    if (day === today) harian += revenue;
+    if (day.slice(0, 7) === today.slice(0, 7)) bulanan += revenue;
+    if (day >= previousStart && day <= previousEnd) summary.previousRevenue += revenue;
+    if (!inRange(day)) return;
+    summary.revenue += revenue; summary.transactions++;
+    if (r[3] === 'Tunai') summary.cash += revenue;
+    if (r[3] === 'QRIS') summary.qris += revenue;
+    dailyMap[day].revenue += revenue; dailyMap[day].grossProfit += revenue; dailyMap[day].transactions++;
+    selectedSales[String(r[0])] = { id: r[0], date: day, time: jamStr(r[1]), customer: r[6] || '-', woId: r[5] || '-', woDate: r[10] || day, method: r[3], total: revenue, grossProfit: revenue, proofUrl: r[8] || '', costIncomplete: true };
+  });
+  rowsFor('Detail_Penjualan').forEach(function (r) {
+    const sale = selectedSales[String(r[0])];
+    if (!sale) return;
+    sale.costIncomplete = false;
+    const id = String(r[1]), current = productMap[id] || [], qty = Number(r[3]) || 0, revenue = Number(r[4]) || 0;
+    const hasSnapshot = r[5] !== '' && r[5] != null && Number.isFinite(Number(r[5]));
+    const cost = (hasSnapshot ? Number(r[5]) : Number(current[2]) || 0) * qty;
+    const category = r[7] || current[5] || 'Lainnya';
+    if (!hasSnapshot) summary.estimatedCostItems += qty;
+    summary.costOfGoods += cost; summary.itemsSold += qty;
+    sale.grossProfit -= cost; dailyMap[sale.date].grossProfit -= cost;
+    if (!productTotals[id]) productTotals[id] = { id: id, name: r[2] || current[1] || id, category: category, qty: 0, revenue: 0, grossProfit: 0 };
+    productTotals[id].qty += qty; productTotals[id].revenue += revenue; productTotals[id].grossProfit += revenue - cost;
+    if (!categoryTotals[category]) categoryTotals[category] = { name: category, revenue: 0, qty: 0 };
+    categoryTotals[category].revenue += revenue; categoryTotals[category].qty += qty;
+  });
+  summary.unknownCostTransactions = Object.keys(selectedSales).filter(function (id) { return selectedSales[id].costIncomplete; }).length;
+  const purchases = [], expenses = [];
+  rowsFor('Pembelian').forEach(function (r) {
+    if (!r[0] || !r[1] || (r[10] && r[10] !== 'Selesai')) return;
+    const day = tglKey(r[1]); if (!inRange(day)) return;
+    const total = Number(r[6]) || 0;
+    summary.purchases += total; summary.purchaseCount++; dailyMap[day].purchases += total;
+    purchases.push({ date: day, product: r[3], qty: Number(r[4]) || 0, total: total, supplier: r[7] || '-', staff: r[15] || '-', method: r[16] || '-', receiptUrl: r[17] || '', purchaseType: r[18] || 'stock', unitCost: Number(r[5]) || 0, salePrice: r[19] == null || r[19] === '' ? null : Number(r[19]), productSource: r[21] || '' });
+  });
+  rowsFor('Pengeluaran').forEach(function (r) {
+    if (!r[0] || !r[1]) return;
+    const day = tglKey(r[1]); if (!inRange(day)) return;
+    const amount = Number(r[4]) || 0;
+    summary.operatingExpenses += amount; dailyMap[day].expenses += amount;
+    expenses.push({ date: day, category: r[2], note: r[3] || '', amount: amount });
+  });
+  const workOrders = { total: 0, completed: 0, pending: 0, pendingAll: 0 }, peta = petaTransaksi();
+  rowsFor('WO').forEach(function (r) {
+    if (!r[0] || !r[1]) return;
+    const day = tglKey(r[1]), completed = Boolean(cariTrx(peta, r, day)) || r[7] === 'Selesai';
+    if (!completed) workOrders.pendingAll++;
+    if (inRange(day)) { workOrders.total++; if (completed) workOrders.completed++; else workOrders.pending++; }
+  });
+  summary.grossProfit = summary.revenue - summary.costOfGoods;
+  summary.netProfit = summary.grossProfit - summary.operatingExpenses;
+  summary.avgTransaction = summary.transactions ? summary.revenue / summary.transactions : 0;
+  summary.revenueChange = summary.previousRevenue ? (summary.revenue - summary.previousRevenue) / summary.previousRevenue * 100 : null;
+  const newestFirst = function (a, b) { return (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')); };
+  return { version: 2, today: today, timezone: SS.getSpreadsheetTimeZone(), range: { start: start, end: end }, summary: summary, daily: Object.keys(dailyMap).map(function (day) { return dailyMap[day]; }), topProducts: Object.keys(productTotals).map(function (id) { return productTotals[id]; }).sort(function (a, b) { return b.revenue - a.revenue; }), categories: Object.keys(categoryTotals).map(function (key) { return categoryTotals[key]; }).sort(function (a, b) { return b.revenue - a.revenue; }), transactions: Object.keys(selectedSales).map(function (id) { return selectedSales[id]; }).sort(newestFirst), stock: stock, workOrders: workOrders, purchases: purchases.sort(newestFirst), expenses: expenses.sort(newestFirst), harian: harian, bulanan: bulanan };
+}
+
+function saveEvidenceImage(image, evidenceId, property, folderName) {
+  if (typeof image !== 'string' || image.length > 7100000) apiError('INVALID_IMAGE', 'Ukuran foto terlalu besar. Maksimal 5 MB.');
+  const match = /^data:image\/(jpeg|png|webp);base64,([a-zA-Z0-9+/]+={0,2})$/.exec(image);
+  if (!match) apiError('INVALID_IMAGE', 'Gunakan foto JPEG, PNG, atau WebP.');
+  const bytes = Utilities.base64Decode(match[2]);
+  if (!bytes.length || bytes.length > 5 * 1024 * 1024) apiError('INVALID_IMAGE', 'Ukuran foto tidak valid. Maksimal 5 MB.');
+  const b = function (i) { return (bytes[i] || 0) & 255; }, type = match[1];
+  const valid = type === 'jpeg' ? b(0) === 255 && b(1) === 216 && b(2) === 255 : type === 'png' ? b(0) === 137 && b(1) === 80 && b(2) === 78 && b(3) === 71 : b(0) === 82 && b(1) === 73 && b(2) === 70 && b(3) === 70 && b(8) === 87 && b(9) === 69 && b(10) === 66 && b(11) === 80;
+  if (!valid) apiError('INVALID_IMAGE', 'Isi berkas bukan foto yang didukung.');
+  const props = PropertiesService.getScriptProperties();
+  let folderId = props.getProperty(property), folder;
+  if (folderId) folder = DriveApp.getFolderById(folderId);
+  else { folder = DriveApp.createFolder(folderName); props.setProperty(property, folder.getId()); }
+  const extension = type === 'jpeg' ? 'jpg' : type;
+  let file = null;
+  ['jpg', 'png', 'webp'].some(function (ext) {
+    const matches = folder.getFilesByName(evidenceId + '-bukti.' + ext);
+    while (matches.hasNext()) { const candidate = matches.next(); if (!candidate.isTrashed()) { file = candidate; return true; } }
+    return false;
+  });
+  if (!file) file = folder.createFile(Utilities.newBlob(bytes, 'image/' + type, evidenceId + '-bukti.' + extension));
+  return file.getUrl();
+}
+
+function recordAttendanceLogic(p) {
+  const requestId = idValue(p.requestId, 'ID permintaan');
+  const previous = rowsFor('Absen').find(function(r) { return r[8] === requestId; });
+  if (previous) {
+    refreshAttendanceRecapsAfterSave();
+    return {status:'success', id:previous[0], duplicate:true};
+  }
+  const staff = textValue(p.staff), group = p.group == null ? 'staff' : textValue(p.group), captured = new Date(p.capturedAt);
+  if (!Object.prototype.hasOwnProperty.call(ATTENDANCE_GROUPS, group) || ATTENDANCE_GROUPS[group].indexOf(staff) === -1) apiError('INVALID_INPUT','Pilih kelompok dan nama KWU yang sesuai.');
+  if (!Number.isFinite(captured.getTime()) || captured.getTime() > Date.now()+300000) apiError('INVALID_INPUT','Waktu bukti tidak valid.');
+  const latitude = numberValue(p.latitude,'Latitude',-90), longitude = numberValue(p.longitude,'Longitude',-180), accuracy = numberValue(p.accuracy,'Akurasi',0);
+  if (latitude > 90 || longitude > 180) apiError('INVALID_INPUT','Koordinat tidak valid.');
+  const url = saveEvidenceImage(p.image,'attendance-'+requestId,'ATTENDANCE_FOLDER_ID','LBMM Foto Absen');
+  const id = 'ABSEN-'+requestId;
+  ensureSheet('Absen',ATTENDANCE_HEADERS).appendRow([id,new Date(),staff,captured,latitude,longitude,accuracy,url,requestId,group]);
+  refreshAttendanceRecapsAfterSave();
+  return {status:'success',id:id,group:group};
+}
+
+function syncAttendanceRecaps() {
+  ensureSheet('Absen',ATTENDANCE_HEADERS);
+  const data = rowsFor('Absen');
+  Object.keys(ATTENDANCE_RECAP_SHEETS).forEach(function (group) {
+    const rows = data.filter(function (r) { return r[0] && (r[9] || 'staff') === group; }).map(function (r) {
+      const row = ATTENDANCE_HEADERS.map(function (_, i) { return r[i] == null ? '' : r[i]; });
+      row[9] = group;
+      return row;
+    });
+    const sheet = ensureSheet(ATTENDANCE_RECAP_SHEETS[group], ATTENDANCE_RECAP_HEADERS);
+    const previousRows = Math.max(0, sheet.getLastRow() - 1), requiredRows = rows.length + 1;
+    if (sheet.getMaxRows() < requiredRows) sheet.insertRowsAfter(sheet.getMaxRows(), requiredRows - sheet.getMaxRows());
+    if (rows.length) {
+      sheet.getRange(2, 1, rows.length, ATTENDANCE_RECAP_HEADERS.length).setValues(rows);
+      sheet.getRange(2, 2, rows.length, 1).setNumberFormat('dd/MM/yyyy HH:mm:ss');
+      sheet.getRange(2, 4, rows.length, 1).setNumberFormat('dd/MM/yyyy HH:mm:ss');
+    }
+    if (previousRows > rows.length) sheet.getRange(rows.length + 2, 1, previousRows - rows.length, ATTENDANCE_RECAP_HEADERS.length).clearContent();
+    sheet.setFrozenRows(1);
+  });
+  return data;
+}
+
+function refreshAttendanceRecapsAfterSave() {
+  try { syncAttendanceRecaps(); }
+  catch (err) { apiError('ATTENDANCE_RECAP_PENDING', 'Absen sudah tersimpan, tetapi rekap spreadsheet belum diperbarui. Tekan Simpan absen lagi untuk mencoba ulang.'); }
+}
+
+function getAttendanceLogic(date) {
+  date = entryDate(date);
+  const data = syncAttendanceRecaps();
+  return {timezone:SS.getSpreadsheetTimeZone(),list:data.filter(function(r) {return r[0] && tglKey(r[1])===date;}).map(function(r) {
+    return {staff:r[2],group:r[9] || 'staff',time:Utilities.formatDate(new Date(r[1]),'Asia/Jakarta','HH:mm:ss'),latitude:r[4],longitude:r[5],photoUrl:r[7]};
+  })};
+}

@@ -28,6 +28,7 @@ import {
   computeCartSummary,
   computePresetRange,
   ETALASE_DEFAULT_PENERIMA,
+  extractMotorType,
   formatManualWoId,
   formatMotorWithType,
   getUsedWoNumbers,
@@ -67,6 +68,7 @@ import {
   ProductModal,
   PurchaseModal,
   ReceiptModal,
+  WorkOrderEditModal,
 } from './components/Modals';
 
 interface ParsedHashRoute {
@@ -206,6 +208,8 @@ export default function App() {
   const [cameraTarget, setCameraTarget] = useState<CameraTarget>('proof');
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<ProductRow | null>(null);
+  const [woEditModalOpen, setWoEditModalOpen] = useState(false);
+  const [editingWO, setEditingWO] = useState<WorkOrder | null>(null);
   const [purchaseModalOpen, setPurchaseModalOpen] = useState(false);
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
   const [confirmPayOpen, setConfirmPayOpen] = useState(false);
@@ -1304,6 +1308,14 @@ export default function App() {
                 setWaInput('');
                 navigate('#/kasir');
               }}
+              onEditWO={(wo) => {
+                setEditingWO({
+                  ...wo,
+                  idWO: normalizeWoId(wo.idWO),
+                  tgl: validDay(wo.tgl) ? wo.tgl : woListDate || currentServerToday,
+                });
+                setWoEditModalOpen(true);
+              }}
               onViewReceipt={(trx) => {
                 setLastTrxData(trx);
                 setReceiptOpen(true);
@@ -1340,6 +1352,14 @@ export default function App() {
               onSetEmailInput={setEmailInput}
               onSetWaInput={setWaInput}
               onSetActiveMotorType={handleSetActiveMotorType}
+              onEditActiveWO={() => {
+                setEditingWO({
+                  ...activeWO,
+                  idWO: normalizeWoId(activeWO.idWO),
+                  tgl: validDay(activeWO.tgl) ? activeWO.tgl : currentServerToday,
+                });
+                setWoEditModalOpen(true);
+              }}
               onCheckout={initiateCheckout}
               onNotify={notify}
             />
@@ -1454,6 +1474,70 @@ export default function App() {
         editingProduct={editingProduct}
         onClose={() => setProductModalOpen(false)}
         onSaved={() => loadProducts(true)}
+        onNotify={notify}
+      />
+
+      <WorkOrderEditModal
+        open={woEditModalOpen}
+        workOrder={editingWO}
+        onClose={() => setWoEditModalOpen(false)}
+        onSaved={(updatedWo) => {
+          const normalizedUpdated: WorkOrder = {
+            ...updatedWo,
+            idWO: normalizeWoId(updatedWo.idWO),
+            tgl: validDay(updatedWo.tgl) ? updatedWo.tgl : woListDate || currentServerToday,
+          };
+          const patchList = (rows: WorkOrder[]) =>
+            rows.map((row) =>
+              normalizeWoId(row.idWO) === normalizedUpdated.idWO &&
+              (!row.tgl || row.tgl === normalizedUpdated.tgl)
+                ? { ...row, ...normalizedUpdated }
+                : row
+            );
+          setTodayWOList(patchList);
+          setWoListRows(patchList);
+          setWoDetail((prev) =>
+            prev &&
+            normalizeWoId(prev.wo.idWO) === normalizedUpdated.idWO &&
+            (!prev.wo.tgl || prev.wo.tgl === normalizedUpdated.tgl)
+              ? { ...prev, wo: { ...prev.wo, ...normalizedUpdated } }
+              : prev
+          );
+          if (
+            normalizeWoId(activeWO.idWO) === normalizedUpdated.idWO &&
+            (!activeWO.tgl || activeWO.tgl === normalizedUpdated.tgl)
+          ) {
+            const prevType = extractMotorType(activeWO);
+            const nextType = extractMotorType(normalizedUpdated);
+            setActiveWO((prev) => ({ ...prev, ...normalizedUpdated }));
+            if (nextType && prevType && nextType !== prevType && cart.length > 0) {
+              const { nextCart, swappedCount } = remapCartServicesForMotorType(
+                cart,
+                products,
+                nextType
+              );
+              if (swappedCount > 0) {
+                setCart(nextCart);
+                setCheckoutRequest(null);
+              }
+            }
+          }
+          setLastTrxData((prev) =>
+            prev &&
+            normalizeWoId(prev.wo.idWO) === normalizedUpdated.idWO &&
+            (!prev.wo.tgl || prev.wo.tgl === normalizedUpdated.tgl)
+              ? { ...prev, wo: { ...prev.wo, ...normalizedUpdated } }
+              : prev
+          );
+          apiClient.invalidate(true);
+          if (parsedRoute.route === 'daftar-wo') {
+            if (parsedRoute.woDetailId) {
+              loadWoDetail(normalizedUpdated.idWO, normalizedUpdated.tgl);
+            } else {
+              loadWoList(woListDate, true);
+            }
+          }
+        }}
         onNotify={notify}
       />
 

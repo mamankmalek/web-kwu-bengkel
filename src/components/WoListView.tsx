@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  Pencil,
   Plus,
   Receipt,
   RefreshCw,
@@ -44,6 +45,7 @@ export function WoListView({
   onOpenDetail,
   onBackToList,
   onOpenCashierWithWO,
+  onEditWO,
   onViewReceipt,
 }: {
   date: string;
@@ -57,6 +59,7 @@ export function WoListView({
   onOpenDetail: (idWO: string, tgl: string) => void;
   onBackToList: () => void;
   onOpenCashierWithWO: (wo: WorkOrder) => void;
+  onEditWO: (wo: WorkOrder) => void;
   onViewReceipt: (trxData: LastTransactionData) => void;
 }) {
   const [filter, setFilter] = useState<WoFilterStatus>('all');
@@ -112,14 +115,22 @@ export function WoListView({
           </div>
 
           {wo && (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => onOpenDetail(wo.idWO, wo.tgl)}
-                className="ios-btn ios-btn-secondary"
+                className="ios-btn ios-btn-secondary whitespace-nowrap shrink-0"
               >
                 <RefreshCw className={`w-4 h-4 ${detailLoading ? 'animate-spin' : ''}`} />
                 <span>Muat ulang</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onEditWO({ ...wo, tgl: wo.tgl || date })}
+                className="ios-btn ios-btn-secondary whitespace-nowrap shrink-0"
+              >
+                <Pencil className="w-4 h-4" />
+                <span>Edit WO</span>
               </button>
               {trx ? (
                 <button
@@ -136,7 +147,7 @@ export function WoListView({
                       isDirectSale: isDirectSaleWorkOrder(wo),
                     })
                   }
-                  className="ios-btn ios-btn-primary"
+                  className="ios-btn ios-btn-primary whitespace-nowrap shrink-0"
                 >
                   <Receipt className="w-4 h-4" />
                   <span>Lihat nota</span>
@@ -144,8 +155,8 @@ export function WoListView({
               ) : (
                 <button
                   type="button"
-                  onClick={() => onOpenCashierWithWO(wo)}
-                  className="ios-btn ios-btn-primary"
+                  onClick={() => onOpenCashierWithWO({ ...wo, tgl: wo.tgl || date })}
+                  className="ios-btn ios-btn-primary whitespace-nowrap shrink-0"
                 >
                   <Wrench className="w-4 h-4" />
                   <span>Buka kasir</span>
@@ -434,15 +445,24 @@ export function WoListView({
                   )}
                 </div>
 
-                <div className="flex items-center justify-between gap-2 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <span className="text-sm font-extrabold tabular-nums">
                     {wo.total != null ? rp(wo.total) : done ? 'Lunas' : 'Belum dibayar'}
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onEditWO({ ...wo, tgl: wo.tgl || date })}
+                      aria-label={`Edit ${wo.idWO}`}
+                      className="ios-btn ios-btn-secondary min-h-[38px] text-xs px-3 whitespace-nowrap shrink-0"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Edit</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => onOpenDetail(wo.idWO, wo.tgl || date)}
-                      className="ios-btn ios-btn-secondary min-h-[38px] text-xs px-3"
+                      className="ios-btn ios-btn-secondary min-h-[38px] text-xs px-3 whitespace-nowrap shrink-0"
                     >
                       Detail
                     </button>
@@ -450,7 +470,7 @@ export function WoListView({
                       <button
                         type="button"
                         onClick={() => onOpenCashierWithWO({ ...wo, tgl: wo.tgl || date })}
-                        className="ios-btn ios-btn-primary min-h-[38px] text-xs px-3.5"
+                        className="ios-btn ios-btn-primary min-h-[38px] text-xs px-3.5 whitespace-nowrap shrink-0"
                       >
                         Buka kasir
                       </button>

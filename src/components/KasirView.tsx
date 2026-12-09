@@ -8,6 +8,7 @@ import {
   Mail,
   MessageCircle,
   Minus,
+  Pencil,
   Plus,
   QrCode,
   RefreshCw,
@@ -66,6 +67,7 @@ export function KasirView({
   onSetEmailInput,
   onSetWaInput,
   onSetActiveMotorType,
+  onEditActiveWO,
   onCheckout,
   onNotify,
 }: {
@@ -93,6 +95,7 @@ export function KasirView({
   onSetEmailInput: (v: string) => void;
   onSetWaInput: (v: string) => void;
   onSetActiveMotorType: (type: MotorType) => void;
+  onEditActiveWO?: () => void;
   onCheckout: () => void;
   onNotify: (msg: string, type?: 'success' | 'warning' | 'error') => void;
 }) {
@@ -209,7 +212,17 @@ export function KasirView({
               );
             })}
           </div>
-          <a href="#/daftar-wo" className="ios-btn ios-btn-secondary min-h-[38px] text-xs">
+          {onEditActiveWO && (
+            <button
+              type="button"
+              onClick={onEditActiveWO}
+              className="ios-btn ios-btn-secondary min-h-[38px] text-xs whitespace-nowrap shrink-0"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              <span>Edit WO</span>
+            </button>
+          )}
+          <a href="#/daftar-wo" className="ios-btn ios-btn-secondary min-h-[38px] text-xs whitespace-nowrap shrink-0">
             Ganti WO
           </a>
         </div>

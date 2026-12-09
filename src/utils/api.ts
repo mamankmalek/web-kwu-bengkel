@@ -14,6 +14,7 @@ const READ_TTL: Record<string, number> = {
 
 const WRITE_ACTIONS = new Set([
   'simpanWO',
+  'updateWO',
   'tambahProduk',
   'updateProduk',
   'prosesTransaksi',

@@ -6,6 +6,7 @@ import {
   FileText,
   Image as ImageIcon,
   MessageCircle,
+  Pencil,
   Printer,
   RefreshCw,
   Share2,
@@ -18,15 +19,19 @@ import type {
   ProductRow,
   ProofPayload,
   ShopProfile,
+  WorkOrder,
 } from '../types/lbmm';
 import { apiClient } from '../utils/api';
 import {
   MOTOR_TYPES,
   PHYSICAL_PRODUCT_CATEGORIES,
   PRODUCT_CATEGORIES,
+  WORKSHOP_PENERIMA_LIST,
   calcPurchaseTotal,
   calcPurchaseUnitCost,
+  extractMotorType,
   extractServiceMotorType,
+  formatMotorWithType,
   formatProductIdRangesLabel,
   formatServiceNameWithMotorType,
   getNextProductId,
@@ -34,10 +39,13 @@ import {
   isDirectSaleWoId,
   isServiceCategory,
   normalizeProductCategory,
+  normalizeWoId,
+  stripMotorTypeTag,
 } from '../utils/business';
 import {
   formatCount,
   getProductPhoto,
+  labelTgl,
   normalizeWhatsAppPhone,
   rp,
   todayInTimezone,
@@ -49,8 +57,8 @@ import {
   RECEIPT_EXPORT_LOGO_DATA_URL,
   triggerFileDownload,
 } from '../utils/receiptExport';
-import { clearFormRequest, getOrCreateFormRequest } from '../utils/storage';
-import { IosModal } from './LiquidPrimitives';
+import { clearFormRequest, getOrCreateFormRequest, newRequestId } from '../utils/storage';
+import { IosModal, StatusChip } from './LiquidPrimitives';
 
 const PURCHASE_STAFF = ['Dila', 'Kira', 'Mamad', 'Febri', 'Akmal', 'Radhit', 'Vanza', 'Meuthia', 'Kevin', 'Jawahir'];
 const EXPENSE_CATEGORIES = ['Operasional', 'Listrik & air', 'Transportasi', 'Peralatan', 'Lainnya'];
@@ -1380,6 +1388,262 @@ export function ReceiptModal({
           </button>
         </div>
       </div>
+    </IosModal>
+  );
+}
+
+/* ---------------- 7. Work Order Edit Modal (Proses & Selesai) ---------------- */
+export function WorkOrderEditModal({
+  open,
+  workOrder,
+  onClose,
+  onSaved,
+  onNotify,
+}: {
+  open: boolean;
+  workOrder: WorkOrder | null;
+  onClose: () => void;
+  onSaved: (updated: WorkOrder) => void;
+  onNotify: (msg: string, type?: 'success' | 'warning' | 'error') => void;
+}) {
+  const [nama, setNama] = useState('');
+  const [nopol, setNopol] = useState('');
+  const [motor, setMotor] = useState('');
+  const [tipeMotor, setTipeMotor] = useState<'' | MotorType>('');
+  const [penerima, setPenerima] = useState('');
+  const [keluhan, setKeluhan] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open || !workOrder) return;
+    setNama(String(workOrder.nama || ''));
+    setNopol(String(workOrder.nopol || ''));
+    setMotor(stripMotorTypeTag(workOrder.motor || ''));
+    setTipeMotor(extractMotorType(workOrder) || 'Matic/Bebek');
+    setPenerima(String(workOrder.penerima || ''));
+    setKeluhan(String(workOrder.keluhan === '-' ? '' : workOrder.keluhan || ''));
+  }, [open, workOrder]);
+
+  if (!workOrder) return null;
+
+  const isDone = workOrder.status === 'Selesai';
+  const normalizedIdWO = normalizeWoId(workOrder.idWO);
+  const existingPenerimaCustom =
+    Boolean(penerima) &&
+    !(WORKSHOP_PENERIMA_LIST as readonly string[]).includes(penerima);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (saving) return;
+
+    const cleanNama = nama.trim();
+    const cleanNopol = nopol.trim().toUpperCase();
+    const cleanMotor = motor.trim();
+    const cleanKeluhan = keluhan.trim();
+
+    if (!cleanNama || !cleanNopol || !cleanMotor || !penerima) {
+      onNotify('Lengkapi data pelanggan, nomor polisi, motor, dan penerima.', 'warning');
+      return;
+    }
+    if (!tipeMotor) {
+      onNotify('Pilih jenis motor (Matic/Bebek atau Kopling) terlebih dahulu.', 'warning');
+      return;
+    }
+
+    const formattedMotor = formatMotorWithType(cleanMotor, tipeMotor);
+    const updatedPayload: WorkOrder = {
+      ...workOrder,
+      idWO: normalizedIdWO,
+      tgl: workOrder.tgl,
+      nama: cleanNama,
+      nopol: cleanNopol,
+      motor: formattedMotor,
+      tipeMotor,
+      keluhan: cleanKeluhan,
+      penerima,
+      status: workOrder.status || 'Proses',
+    };
+
+    setSaving(true);
+    try {
+      const res = await apiClient.call<{
+        status?: string;
+        wo?: Partial<WorkOrder>;
+      }>('updateWO', {
+        idWO: normalizedIdWO,
+        tgl: workOrder.tgl,
+        obj: updatedPayload,
+        requestId: newRequestId(),
+      });
+
+      const mergedWo: WorkOrder = {
+        ...updatedPayload,
+        ...(res?.wo || {}),
+        idWO: normalizeWoId(res?.wo?.idWO || normalizedIdWO),
+        tgl: res?.wo?.tgl || workOrder.tgl,
+        status: res?.wo?.status || updatedPayload.status,
+      };
+
+      onNotify(`${mergedWo.idWO} berhasil diperbarui.`, 'success');
+      onSaved(mergedWo);
+      onClose();
+    } catch (err) {
+      const error = err as Error & { code?: string };
+      if (error.code === 'UNKNOWN_ACTION') {
+        onNotify(
+          'Fitur edit WO belum aktif di Google Apps Script (aksi updateWO belum tersedia).',
+          'error'
+        );
+      } else if (error.code !== 'STALE_SESSION') {
+        onNotify(error.message || 'Gagal memperbarui WO.', 'error');
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <IosModal
+      open={open}
+      onClose={onClose}
+      title={`Edit ${normalizedIdWO}`}
+      maxWidthClass="max-w-[560px]"
+      id="wo-edit-modal"
+    >
+      <form id="wo-edit-form" onSubmit={handleSubmit} className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border)]">
+          <div className="flex items-center gap-2 text-xs text-[var(--muted)] tabular-nums">
+            <span className="font-mono-code font-bold text-[var(--text)]">{normalizedIdWO}</span>
+            <span aria-hidden="true">·</span>
+            <span>{labelTgl(workOrder.tgl) || workOrder.tgl || '-'}</span>
+          </div>
+          <StatusChip
+            status={isDone ? 'success' : 'warning'}
+            label={isDone ? 'Selesai' : 'Proses'}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="space-y-1">
+            <label htmlFor="edit-wo-nama" className="text-xs font-semibold text-[var(--muted)]">
+              Nama pelanggan
+            </label>
+            <input
+              id="edit-wo-nama"
+              type="text"
+              className="ios-input"
+              value={nama}
+              onChange={(e) => setNama(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="edit-wo-nopol" className="text-xs font-semibold text-[var(--muted)]">
+              Nomor polisi
+            </label>
+            <input
+              id="edit-wo-nopol"
+              type="text"
+              className="ios-input font-mono-code uppercase"
+              value={nopol}
+              onChange={(e) => setNopol(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="edit-wo-motor" className="text-xs font-semibold text-[var(--muted)]">
+              Model motor
+            </label>
+            <input
+              id="edit-wo-motor"
+              type="text"
+              className="ios-input"
+              value={motor}
+              onChange={(e) => setMotor(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="edit-wo-tipe-motor" className="text-xs font-semibold text-[var(--muted)]">
+              Jenis motor
+            </label>
+            <select
+              id="edit-wo-tipe-motor"
+              className="ios-select"
+              value={tipeMotor}
+              onChange={(e) => setTipeMotor(e.target.value as '' | MotorType)}
+              required
+            >
+              {MOTOR_TYPES.map((type) => (
+                <option key={type} value={type}>
+                  {type}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1 sm:col-span-2">
+            <label htmlFor="edit-wo-penerima" className="text-xs font-semibold text-[var(--muted)]">
+              Penerima servis
+            </label>
+            <select
+              id="edit-wo-penerima"
+              className="ios-select"
+              value={penerima}
+              onChange={(e) => setPenerima(e.target.value)}
+              required
+            >
+              <option value="">Pilih penerima</option>
+              {WORKSHOP_PENERIMA_LIST.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+              {existingPenerimaCustom && (
+                <option key={penerima} value={penerima}>
+                  {penerima}
+                </option>
+              )}
+            </select>
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <label htmlFor="edit-wo-keluhan" className="text-xs font-semibold text-[var(--muted)]">
+            Keluhan
+          </label>
+          <textarea
+            id="edit-wo-keluhan"
+            className="ios-textarea min-h-[96px]"
+            placeholder="Catatan keluhan (opsional)"
+            value={keluhan}
+            onChange={(e) => setKeluhan(e.target.value)}
+          />
+        </div>
+
+        <div className="pt-2 flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={saving}
+            className="ios-btn ios-btn-secondary whitespace-nowrap shrink-0"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            id="edit-wo-submit"
+            disabled={saving}
+            className="ios-btn ios-btn-primary whitespace-nowrap shrink-0"
+          >
+            <Pencil className="w-4 h-4" />
+            <span>{saving ? 'Menyimpan...' : 'Simpan perubahan'}</span>
+          </button>
+        </div>
+      </form>
     </IosModal>
   );
 }
