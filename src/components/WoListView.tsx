@@ -106,7 +106,7 @@ export function WoListView({
             </button>
             <div>
               <h1 className="text-[1.25rem] md:text-[1.5rem] font-extrabold tracking-tight m-0">
-                {wo ? `WO ${wo.idWO}` : 'Detail WO'}
+                {wo ? (/^WO/i.test(String(wo.idWO || '').trim()) ? wo.idWO : `WO ${wo.idWO}`) : 'Detail WO'}
               </h1>
               {wo?.tgl && (
                 <p className="text-xs text-[var(--muted)] m-0">{labelTgl(wo.tgl) || wo.tgl}</p>
