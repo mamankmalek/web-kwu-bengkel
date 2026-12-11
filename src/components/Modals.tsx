@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Banknote,
   Camera,
   CheckCircle2,
   Download,
+  ExternalLink,
   FileText,
   Image as ImageIcon,
   MessageCircle,
   Pencil,
   Printer,
+  QrCode,
   RefreshCw,
   Share2,
   Upload,
@@ -19,6 +22,7 @@ import type {
   ProductRow,
   ProofPayload,
   ShopProfile,
+  TransactionRecord,
   WorkOrder,
 } from '../types/lbmm';
 import { apiClient } from '../utils/api';
@@ -48,6 +52,7 @@ import {
   labelTgl,
   normalizeWhatsAppPhone,
   rp,
+  safeExternalHttpsUrl,
   todayInTimezone,
 } from '../utils/format';
 import { compressImage, readEvidenceFile } from '../utils/image';
@@ -200,7 +205,7 @@ export function CameraModal({
             <span>Pilih foto</span>
             <input
               type="file"
-              accept="image/jpeg,image/png,image/webp"
+              accept="image/*"
               onChange={handleFileFallback}
               className="hidden"
             />
@@ -902,7 +907,7 @@ export function PurchaseModal({
               <span>Pilih foto</span>
               <input
                 type="file"
-                accept="image/jpeg,image/png,image/webp"
+                accept="image/*"
                 onChange={handleFileUpload}
                 className="hidden"
               />
@@ -1647,3 +1652,259 @@ export function WorkOrderEditModal({
     </IosModal>
   );
 }
+
+/* ---------------- 8. Edit Payment Method & Proof Modal ---------------- */
+export function PaymentEditModal({
+  open,
+  workOrder,
+  transaction,
+  onClose,
+  onSaved,
+  onNotify,
+}: {
+  open: boolean;
+  workOrder: WorkOrder | null;
+  transaction: TransactionRecord | null;
+  onClose: () => void;
+  onSaved: (updated: TransactionRecord) => void;
+  onNotify: (msg: string, type?: 'success' | 'warning' | 'error') => void;
+}) {
+  const [metode, setMetode] = useState<'Tunai' | 'QRIS'>('QRIS');
+  const [proofImage, setProofImage] = useState('');
+  const [compressing, setCompressing] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (open && transaction) {
+      setMetode(transaction.metode === 'QRIS' ? 'QRIS' : 'Tunai');
+      setProofImage('');
+      setCompressing(false);
+    }
+  }, [open, transaction]);
+
+  if (!transaction) return null;
+
+  const existingProofUrl = safeExternalHttpsUrl(transaction.proofUrl);
+  const normalizedIdWO = workOrder ? normalizeWoId(workOrder.idWO) : '-';
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setCompressing(true);
+    try {
+      const dataUrl = await readEvidenceFile(file);
+      setProofImage(dataUrl);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal membaca foto.', 'warning');
+    } finally {
+      setCompressing(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (saving || compressing) return;
+
+    if (metode === 'QRIS' && !proofImage && !existingProofUrl) {
+      onNotify('Pembayaran QRIS membutuhkan foto bukti pembayaran.', 'warning');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const res = await apiClient.call<{
+        status?: string;
+        metode?: string;
+        proofUrl?: string;
+        transaksi?: Partial<TransactionRecord>;
+      }>('updateTransaksi', {
+        idTrans: transaction.idTrans,
+        idWO: normalizedIdWO,
+        tgl: workOrder?.tgl || '',
+        metode,
+        image: proofImage || '',
+        filename: 'bukti.jpg',
+        requestId: newRequestId(),
+      });
+
+      const updatedTrx: TransactionRecord = {
+        ...transaction,
+        ...(res?.transaksi || {}),
+        idTrans: transaction.idTrans,
+        metode: res?.metode || res?.transaksi?.metode || metode,
+        proofUrl: res?.proofUrl ?? res?.transaksi?.proofUrl ?? transaction.proofUrl ?? '',
+      };
+
+      onNotify(
+        `Pembayaran ${normalizedIdWO} diperbarui ke ${updatedTrx.metode}.`,
+        'success'
+      );
+      onSaved(updatedTrx);
+      onClose();
+    } catch (err) {
+      const error = err as Error & { code?: string };
+      if (error.code === 'UNKNOWN_ACTION') {
+        onNotify(
+          'Fitur ubah metode bayar belum aktif di Google Apps Script (aksi updateTransaksi belum tersedia).',
+          'error'
+        );
+      } else if (error.code !== 'STALE_SESSION') {
+        onNotify(error.message || 'Gagal memperbarui pembayaran.', 'error');
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <IosModal
+      open={open}
+      onClose={onClose}
+      title={`Ubah pembayaran ${normalizedIdWO}`}
+      maxWidthClass="max-w-[480px]"
+      id="payment-edit-modal"
+    >
+      <form id="payment-edit-form" onSubmit={handleSubmit} className="space-y-4">
+        <div className="p-3.5 rounded-2xl bg-[var(--surface-recessed)]/75 space-y-1.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[var(--muted)]">ID Transaksi</span>
+            <span className="font-mono-code font-bold">{transaction.idTrans}</span>
+          </div>
+          {workOrder?.nama && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--muted)]">Pelanggan</span>
+              <strong>{workOrder.nama}</strong>
+            </div>
+          )}
+          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border)]">
+            <span className="font-semibold">Total bayar</span>
+            <strong className="text-sm tabular-nums text-[var(--primary)]">
+              {rp(transaction.total)}
+            </strong>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <span className="block text-xs font-semibold text-[var(--muted)]">
+            Metode pembayaran
+          </span>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setMetode('Tunai')}
+              className={`ios-btn text-xs ${
+                metode === 'Tunai' ? 'ios-btn-primary' : 'ios-btn-secondary'
+              }`}
+            >
+              <Banknote className="w-4 h-4" />
+              <span>Tunai</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMetode('QRIS')}
+              className={`ios-btn text-xs ${
+                metode === 'QRIS' ? 'ios-btn-primary' : 'ios-btn-secondary'
+              }`}
+            >
+              <QrCode className="w-4 h-4" />
+              <span>QRIS</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-[var(--muted)]">
+              Bukti pembayaran {metode === 'QRIS' ? '(wajib untuk QRIS)' : '(opsional)'}
+            </span>
+            {proofImage && (
+              <button
+                type="button"
+                onClick={() => setProofImage('')}
+                className="text-[var(--danger)] font-semibold bg-transparent border-0 p-0"
+              >
+                Hapus foto baru
+              </button>
+            )}
+          </div>
+
+          {existingProofUrl && !proofImage && (
+            <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--surface-recessed)]/60 text-xs">
+              <span className="text-[var(--muted)]">Bukti tersimpan</span>
+              <a
+                href={existingProofUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[var(--primary)]"
+              >
+                <span>Lihat foto</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
+          )}
+
+          <label
+            className={`ios-btn ios-btn-secondary w-full text-xs ${
+              compressing ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+            }`}
+          >
+            <Upload className="w-4 h-4" />
+            <span>
+              {compressing
+                ? 'Mengompres foto...'
+                : existingProofUrl || proofImage
+                ? 'Ganti foto bukti'
+                : 'Pilih foto bukti QRIS'}
+            </span>
+            <input
+              id="edit-payment-proof-input"
+              type="file"
+              accept="image/*"
+              disabled={compressing}
+              onChange={handleFileUpload}
+              className="hidden"
+            />
+          </label>
+          <p className="text-[11px] text-[var(--muted)] m-0">
+            Foto ukuran besar otomatis diperkecil saat dipilih.
+          </p>
+
+          {proofImage && (
+            <div className="relative rounded-2xl overflow-hidden border border-[var(--glass-border)] bg-black/5">
+              <img
+                src={proofImage}
+                alt="Pratinjau bukti pembayaran baru"
+                className="w-full max-h-36 object-cover"
+              />
+              <span className="absolute bottom-2 left-2 status-chip success backdrop-blur-md">
+                <CheckCircle2 className="w-3 h-3" /> Foto siap
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="pt-2 flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={saving}
+            className="ios-btn ios-btn-secondary whitespace-nowrap shrink-0"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            id="edit-payment-submit"
+            disabled={saving || compressing}
+            className="ios-btn ios-btn-primary whitespace-nowrap shrink-0"
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            <span>{saving ? 'Menyimpan...' : 'Simpan pembayaran'}</span>
+          </button>
+        </div>
+      </form>
+    </IosModal>
+  );
+}
+

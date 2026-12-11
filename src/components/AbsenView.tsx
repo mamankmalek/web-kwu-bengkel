@@ -203,7 +203,7 @@ export function AbsenView({
             <span>Pilih file</span>
             <input
               type="file"
-              accept="image/jpeg,image/png,image/webp"
+              accept="image/*"
               onChange={handleFileChange}
               className="hidden"
             />

@@ -12,6 +12,11 @@ import {
   validDay,
 } from './format';
 import type { ReportData } from '../types/lbmm';
+import {
+  computeScaledDimensions,
+  isSupportedImageFile,
+  MAX_RAW_IMAGE_BYTES,
+} from './image';
 
 test('rp formats Indonesian Rupiah without decimals', () => {
   assert.equal(rp(0), 'Rp 0');
@@ -104,4 +109,27 @@ test('buildReportCSV generates BOM-prefixed CSV with summary and daily rows', ()
   assert.ok(csv.startsWith('\uFEFF'));
   assert.ok(csv.includes('"Omzet","500000"'));
   assert.ok(csv.includes('"2026-11-17","500000","200000","100000","25000","4"'));
+});
+
+test('image validation accepts large mobile camera photos up to 25 MB and scales down cleanly', () => {
+  assert.equal(MAX_RAW_IMAGE_BYTES, 25 * 1024 * 1024);
+  assert.equal(
+    isSupportedImageFile({ type: 'image/jpeg', name: 'IMG_001.jpg', size: 9 * 1024 * 1024 }),
+    true
+  );
+  assert.equal(
+    isSupportedImageFile({ type: 'image/heic', name: 'IMG_002.HEIC', size: 12 * 1024 * 1024 }),
+    true
+  );
+  assert.equal(
+    isSupportedImageFile({ type: '', name: 'screenshot.png', size: 6 * 1024 * 1024 }),
+    true
+  );
+  assert.equal(
+    isSupportedImageFile({ type: 'application/pdf', name: 'nota.pdf', size: 1024 }),
+    false
+  );
+  assert.deepEqual(computeScaledDimensions(4000, 3000, 1600), { width: 1600, height: 1200 });
+  assert.deepEqual(computeScaledDimensions(1080, 4320, 1280), { width: 320, height: 1280 });
+  assert.deepEqual(computeScaledDimensions(800, 600, 1600), { width: 800, height: 600 });
 });

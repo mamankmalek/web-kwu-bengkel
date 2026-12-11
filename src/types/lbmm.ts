@@ -50,6 +50,7 @@ export interface WorkOrder {
   penerima: string;
   status?: string;
   total?: number | null;
+  metode?: string | null;
 }
 
 export interface CartItem {

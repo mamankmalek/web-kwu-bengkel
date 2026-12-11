@@ -141,15 +141,20 @@ export function EtalaseView({
   const visibleProducts = filteredProducts.slice(0, limit);
   const summary = useMemo(() => computeCartSummary(cart), [cart]);
 
+  const [compressingProof, setCompressingProof] = useState(false);
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    setCompressingProof(true);
     try {
       const image = await readEvidenceFile(file);
       onSetPaymentProof({ image, filename: 'bukti.jpg' });
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Gagal membaca foto.', 'warning');
+    } finally {
+      setCompressingProof(false);
     }
   };
 
@@ -527,23 +532,32 @@ export function EtalaseView({
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
+                disabled={compressingProof}
                 onClick={onOpenCamera}
                 className="ios-btn ios-btn-secondary text-xs"
               >
                 <Camera className="w-4 h-4" />
                 <span>Kamera</span>
               </button>
-              <label className="ios-btn ios-btn-secondary text-xs cursor-pointer">
+              <label
+                className={`ios-btn ios-btn-secondary text-xs ${
+                  compressingProof ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+                }`}
+              >
                 <Upload className="w-4 h-4" />
-                <span>Pilih foto</span>
+                <span>{compressingProof ? 'Mengompres...' : 'Pilih foto'}</span>
                 <input
                   type="file"
-                  accept="image/jpeg,image/png,image/webp"
+                  accept="image/*"
+                  disabled={compressingProof}
                   onChange={handleFileUpload}
                   className="hidden"
                 />
               </label>
             </div>
+            <p className="text-[11px] text-[var(--muted)] m-0">
+              Foto ukuran besar otomatis diperkecil saat dipilih.
+            </p>
 
             {paymentProof && (
               <div className="relative rounded-2xl overflow-hidden border border-[var(--glass-border)] bg-black/5">

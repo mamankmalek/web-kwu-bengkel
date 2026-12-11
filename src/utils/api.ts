@@ -18,6 +18,7 @@ const WRITE_ACTIONS = new Set([
   'tambahProduk',
   'updateProduk',
   'prosesTransaksi',
+  'updateTransaksi',
   'uploadBukti',
   'recordPurchase',
   'recordExpense',

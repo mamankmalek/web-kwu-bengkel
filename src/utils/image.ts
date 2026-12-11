@@ -1,3 +1,43 @@
+export const MAX_RAW_IMAGE_BYTES = 25 * 1024 * 1024;
+export const TARGET_DATA_URL_LENGTH = 1_400_000;
+export const HARD_MAX_DATA_URL_LENGTH = 4_500_000;
+
+const SUPPORTED_IMAGE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+  'image/avif',
+]);
+
+const SUPPORTED_IMAGE_EXT_RE = /\.(?:jpe?g|png|webp|heic|heif|avif)$/i;
+
+export function isSupportedImageFile(
+  file: Pick<File, 'type' | 'name' | 'size'> | null | undefined
+): boolean {
+  if (!file || !file.size) return false;
+  const mime = String(file.type || '').trim().toLowerCase();
+  if (mime) {
+    return SUPPORTED_IMAGE_MIME_TYPES.has(mime) || mime.startsWith('image/');
+  }
+  return SUPPORTED_IMAGE_EXT_RE.test(String(file.name || '').trim());
+}
+
+export function computeScaledDimensions(
+  width: number,
+  height: number,
+  maxDimension = 1600
+): { width: number; height: number } {
+  const safeMax = Math.max(64, Math.round(maxDimension));
+  const scale = Math.min(1, safeMax / Math.max(width, height));
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+  };
+}
+
 export function compressImage(
   source: CanvasImageSource,
   width: number,
@@ -5,80 +45,91 @@ export function compressImage(
 ): string {
   if (!width || !height) throw new Error('Foto belum siap.');
   const canvas = document.createElement('canvas');
-  const scale = Math.min(1, 1600 / Math.max(width, height));
-  canvas.width = Math.round(width * scale);
-  canvas.height = Math.round(height * scale);
-
   const context = canvas.getContext('2d');
   if (!context) throw new Error('Kanvas gambar tidak tersedia.');
-  context.fillStyle = '#ffffff';
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.drawImage(source, 0, 0, canvas.width, canvas.height);
 
-  let quality = 0.85;
-  let data = canvas.toDataURL('image/jpeg', quality);
-  while (data.length > 2400000 && quality > 0.35) {
-    quality -= 0.1;
-    data = canvas.toDataURL('image/jpeg', quality);
+  const dimensionSteps = [1600, 1280, 960, 720];
+  const qualitySteps = [0.82, 0.7, 0.56, 0.42];
+
+  let smallestData = '';
+
+  for (const maxDim of dimensionSteps) {
+    const target = computeScaledDimensions(width, height, maxDim);
+    canvas.width = target.width;
+    canvas.height = target.height;
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(source, 0, 0, canvas.width, canvas.height);
+
+    for (const quality of qualitySteps) {
+      const data = canvas.toDataURL('image/jpeg', quality);
+      if (!smallestData || data.length < smallestData.length) {
+        smallestData = data;
+      }
+      if (data.length <= TARGET_DATA_URL_LENGTH) {
+        return data;
+      }
+    }
   }
-  if (data.length > 2400000) throw new Error('Foto terlalu besar.');
-  return data;
+
+  if (smallestData && smallestData.length <= HARD_MAX_DATA_URL_LENGTH) {
+    return smallestData;
+  }
+
+  throw new Error('Foto terlalu besar untuk diunggah. Coba ambil ulang lewat Kamera.');
 }
 
-export function readEvidenceFile(file: File | undefined | null): Promise<string> {
-  return new Promise((resolve, reject) => {
-    if (
-      !file ||
-      !['image/jpeg', 'image/png', 'image/webp'].includes(file.type) ||
-      !file.size ||
-      file.size > 5 * 1024 * 1024
-    ) {
-      reject(new Error('Pilih foto JPG, PNG, atau WebP maksimal 5 MB.'));
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const image = new Image();
-        image.src = String(reader.result);
-        await image.decode();
-        resolve(
-          compressImage(
-            image,
-            image.naturalWidth || image.width,
-            image.naturalHeight || image.height
-          )
-        );
-      } catch (error) {
-        reject(error);
-      }
-    };
-    reader.onerror = () => reject(new Error('Foto tidak dapat dibaca.'));
-    reader.readAsDataURL(file);
+async function loadImageElement(url: string): Promise<HTMLImageElement> {
+  const image = new Image();
+  image.src = url;
+  if (typeof image.decode === 'function') {
+    await image.decode();
+    return image;
+  }
+  await new Promise<void>((resolve, reject) => {
+    image.onload = () => resolve();
+    image.onerror = () => reject(new Error('Foto tidak dapat dibaca.'));
   });
+  return image;
+}
+
+export async function readEvidenceFile(file: File | undefined | null): Promise<string> {
+  if (!isSupportedImageFile(file) || !file) {
+    throw new Error('Pilih berkas foto (JPG, PNG, WebP, atau foto kamera).');
+  }
+  if (file.size > MAX_RAW_IMAGE_BYTES) {
+    throw new Error('Ukuran foto terlalu besar (maksimal 25 MB).');
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    try {
+      const image = await loadImageElement(objectUrl);
+      return compressImage(
+        image,
+        image.naturalWidth || image.width,
+        image.naturalHeight || image.height
+      );
+    } catch {
+      if (typeof createImageBitmap === 'function') {
+        const bitmap = await createImageBitmap(file);
+        try {
+          return compressImage(bitmap, bitmap.width, bitmap.height);
+        } finally {
+          bitmap.close?.();
+        }
+      }
+      throw new Error(
+        'Format foto belum didukung browser. Coba screenshot atau ambil ulang lewat Kamera.'
+      );
+    }
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export async function readProofFile(file: File): Promise<string> {
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-    throw new Error('Gunakan foto JPG, PNG, atau WebP.');
-  }
-  if (file.size > 20 * 1024 * 1024) {
-    throw new Error('Ukuran foto maksimal 20 MB.');
-  }
-  const url = URL.createObjectURL(file);
-  try {
-    const image = new Image();
-    image.src = url;
-    await image.decode();
-    return compressImage(image, image.naturalWidth, image.naturalHeight);
-  } catch (err) {
-    throw new Error(
-      err instanceof Error ? err.message : 'Foto tidak dapat dibaca.'
-    );
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  return readEvidenceFile(file);
 }
 
 export async function createWatermarkedAttendanceImage(params: {
@@ -129,5 +180,5 @@ export async function createWatermarkedAttendanceImage(params: {
     ctx.fillText(line, font, photoHeight + lineHeight * (i + 1), canvas.width - font * 2)
   );
 
-  return canvas.toDataURL('image/jpeg', 0.85);
+  return compressImage(canvas, canvas.width, canvas.height);
 }

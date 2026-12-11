@@ -21,6 +21,7 @@ import type {
   ShopProfile,
   ThemeMode,
   ToastMessage,
+  TransactionRecord,
   WorkOrder,
   WorkOrderDetailResponse,
 } from './types/lbmm';
@@ -68,6 +69,7 @@ import {
   CameraModal,
   ExpenseModal,
   PaymentConfirmModal,
+  PaymentEditModal,
   ProductModal,
   PurchaseModal,
   ReceiptModal,
@@ -222,6 +224,11 @@ export default function App() {
   const [editingProduct, setEditingProduct] = useState<ProductRow | null>(null);
   const [woEditModalOpen, setWoEditModalOpen] = useState(false);
   const [editingWO, setEditingWO] = useState<WorkOrder | null>(null);
+  const [paymentEditOpen, setPaymentEditOpen] = useState(false);
+  const [paymentEditContext, setPaymentEditContext] = useState<{
+    wo: WorkOrder;
+    trx: TransactionRecord;
+  } | null>(null);
   const [purchaseModalOpen, setPurchaseModalOpen] = useState(false);
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
   const [confirmPayOpen, setConfirmPayOpen] = useState(false);
@@ -1356,6 +1363,17 @@ export default function App() {
                 });
                 setWoEditModalOpen(true);
               }}
+              onEditPayment={(wo, trx) => {
+                setPaymentEditContext({
+                  wo: {
+                    ...wo,
+                    idWO: normalizeWoId(wo.idWO),
+                    tgl: validDay(wo.tgl) ? wo.tgl : woListDate || currentServerToday,
+                  },
+                  trx,
+                });
+                setPaymentEditOpen(true);
+              }}
               onViewReceipt={(trx) => {
                 setLastTrxData(trx);
                 setReceiptOpen(true);
@@ -1596,6 +1614,49 @@ export default function App() {
             } else {
               loadWoList(woListDate, true);
             }
+          }
+        }}
+        onNotify={notify}
+      />
+
+      <PaymentEditModal
+        open={paymentEditOpen}
+        workOrder={paymentEditContext?.wo || null}
+        transaction={paymentEditContext?.trx || null}
+        onClose={() => setPaymentEditOpen(false)}
+        onSaved={(updatedTrx) => {
+          const targetWo = paymentEditContext?.wo;
+          setWoDetail((prev) =>
+            prev && prev.transaksi?.idTrans === updatedTrx.idTrans
+              ? { ...prev, transaksi: { ...prev.transaksi, ...updatedTrx } }
+              : prev
+          );
+          if (targetWo) {
+            const patchMethod = (rows: WorkOrder[]) =>
+              rows.map((row) =>
+                normalizeWoId(row.idWO) === normalizeWoId(targetWo.idWO) &&
+                (!row.tgl || row.tgl === targetWo.tgl)
+                  ? { ...row, metode: updatedTrx.metode }
+                  : row
+              );
+            setWoListRows(patchMethod);
+            setTodayWOList(patchMethod);
+          }
+          setLastTrxData((prev) =>
+            prev && prev.idTrans === updatedTrx.idTrans
+              ? {
+                  ...prev,
+                  metode: updatedTrx.metode,
+                  proofUrl: updatedTrx.proofUrl ?? prev.proofUrl,
+                }
+              : prev
+          );
+          apiClient.invalidate(true);
+          if (targetWo && parsedRoute.route === 'daftar-wo' && parsedRoute.woDetailId) {
+            loadWoDetail(targetWo.idWO, targetWo.tgl);
+          }
+          if (fullReportRef.current) {
+            loadFullReport(reportStart, reportEnd, true);
           }
         }}
         onNotify={notify}

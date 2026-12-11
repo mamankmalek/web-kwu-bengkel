@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type {
   LastTransactionData,
+  TransactionRecord,
   WorkOrder,
   WorkOrderDetailResponse,
   WoFilterStatus,
@@ -46,6 +47,7 @@ export function WoListView({
   onBackToList,
   onOpenCashierWithWO,
   onEditWO,
+  onEditPayment,
   onViewReceipt,
 }: {
   date: string;
@@ -60,6 +62,7 @@ export function WoListView({
   onBackToList: () => void;
   onOpenCashierWithWO: (wo: WorkOrder) => void;
   onEditWO: (wo: WorkOrder) => void;
+  onEditPayment: (wo: WorkOrder, trx: TransactionRecord) => void;
   onViewReceipt: (trxData: LastTransactionData) => void;
 }) {
   const [filter, setFilter] = useState<WoFilterStatus>('all');
@@ -205,13 +208,26 @@ export function WoListView({
                   <p className="text-sm m-0 whitespace-pre-wrap">{wo.keluhan || '—'}</p>
                 </div>
                 {trx && (
-                  <div className="mt-4 pt-3 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span>
-                      Dibayar via <strong>{trx.metode}</strong> ({trx.idTrans})
-                    </span>
-                    <span className="font-bold text-base tabular-nums text-[var(--primary)]">
-                      {rp(trx.total)}
-                    </span>
+                  <div className="mt-4 pt-3 border-t border-[var(--border)] space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span>
+                        Dibayar via <strong>{trx.metode}</strong> ({trx.idTrans})
+                      </span>
+                      <span className="font-bold text-base tabular-nums text-[var(--primary)]">
+                        {rp(trx.total)}
+                      </span>
+                    </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        id="btn-ubah-metode-bayar"
+                        onClick={() => onEditPayment({ ...wo, tgl: wo.tgl || date }, trx)}
+                        className="ios-btn ios-btn-secondary text-xs min-h-[34px] px-3"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Ubah metode bayar</span>
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
